@@ -480,12 +480,20 @@ def MIN_BUILDER_WITHDRAWABILITY_DELAY() -> int:
     return get_config().min_builder_withdrawability_delay
 
 # =============================================================================
-# Heze (EIP-7805: FOCIL)
+# Heze (EIP-8483: post-quantum material registration)
+# =============================================================================
+
+VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE: Final[bytes] = b"\x05"
+BUILDER_PQ_REGISTRATION_REQUEST_TYPE: Final[bytes] = b"\x06"
+MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: Final[int] = 2**10
+MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: Final[int] = 2**10
+
+# =============================================================================
+# EIP-7805 (FOCIL)
 # =============================================================================
 
 INCLUSION_LIST_COMMITTEE_SIZE: Final[int] = 16
 DOMAIN_INCLUSION_LIST_COMMITTEE: Final[bytes] = b"\x10\x00\x00\x00"
-MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE: Final[int] = 196934
 MAX_SIGNED_INCLUSION_LIST_SIZE: Final[int] = 41112
 MAX_REQUEST_INCLUSION_LIST: Final[int] = 16
 

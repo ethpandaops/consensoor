@@ -1,31 +1,34 @@
-"""Heze SSZ types (EIP-7805: Fork-choice enforced Inclusion Lists).
+"""Heze SSZ types.
 
-Heze modifies ``ExecutionPayloadBid`` (adds ``inclusion_list_bits``) and, per
-EIP-8015, drops the eth1/deposit fields from ``BeaconBlockBody`` and
-``BeaconState``. Every container that transitively embeds them gets a
-Heze-local class so its SSZ schema follows. Everything else is the Gloas type
-re-exported unchanged.
+Heze drops the eth1/deposit fields from ``BeaconBlockBody`` and ``BeaconState``
+(EIP-8015) and adds post-quantum material registration (EIP-8483): two new
+``ExecutionRequests`` lists and two registries in ``BeaconState``. Every
+container that transitively embeds a changed one gets a Heze-local class;
+everything else is the Gloas type.
 """
 
 from .base import (
-    Container, Vector, List, Bitvector,
-    ProgressiveContainer, ProgressiveList,
-    uint64, Bytes32, ByteVector, BLSSignature,
+    Container, Vector, List, Bitvector, ByteVector,
+    ProgressiveContainer, ProgressiveList, limited,
+    uint64, Bytes32, BLSPubkey, BLSSignature,
     Slot, Epoch, ValidatorIndex, Gwei, Root, Hash32, ExecutionAddress,
-    ParticipationFlags, KZGCommitment, WithdrawalIndex,
+    WithdrawalIndex,
 )
-from .phase0 import (
-    Validator, BeaconBlockHeader,
-    ProposerSlashing, SignedVoluntaryExit,
-)
+from .base import Checkpoint, Fork
+from .phase0 import BeaconBlockHeader
 from .altair import SyncCommittee, SyncAggregate
-from .capella import Withdrawal, SignedBLSToExecutionChange, HistoricalSummary
-from .electra import PendingDeposit, PendingPartialWithdrawal, PendingConsolidation
+from .capella import HistoricalSummary
 from .fulu import proposer_lookahead_length
 from .gloas import (
-    BuilderIndex, Builder, BuilderPendingWithdrawal, BuilderPendingPayment,
-    PayloadAttestation, AttesterSlashing, Attestation, ExecutionRequests,
-    Transaction,
+    BuilderIndex, BuilderPendingPayment,
+    ExecutionPayload, ExecutionPayloadBid, SignedExecutionPayloadBid,
+    Attestations, AttesterSlashings, ProposerSlashings, VoluntaryExits,
+    BLSToExecutionChanges, PayloadAttestations,
+    DepositRequests, WithdrawalRequests, ConsolidationRequests,
+    BuilderDepositRequests, BuilderExitRequests,
+    Validators, Balances, EpochParticipation, InactivityScores,
+    PendingDeposits, PendingPartialWithdrawals, PendingConsolidations,
+    Builders, BuilderPendingWithdrawals, Withdrawals,
 )
 from ..constants import (
     SLOTS_PER_EPOCH,
@@ -34,66 +37,88 @@ from ..constants import (
     EPOCHS_PER_SLASHINGS_VECTOR,
     HISTORICAL_ROOTS_LIMIT,
     JUSTIFICATION_BITS_LENGTH,
+    MAX_BLOB_COMMITMENTS_PER_BLOCK,
     PTC_SIZE,
     MIN_SEED_LOOKAHEAD,
-    INCLUSION_LIST_COMMITTEE_SIZE,
-    MAX_REQUEST_INCLUSION_LIST,
+    MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+    MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
 )
-from .base import Checkpoint, Fork
 
-# [New in Heze:EIP7805]
-InclusionListBits = Bitvector[INCLUSION_LIST_COMMITTEE_SIZE]
-InclusionListCommittee = Vector[ValidatorIndex, INCLUSION_LIST_COMMITTEE_SIZE]
-Transactions = ProgressiveList[Transaction]
+Bytes36 = ByteVector[36]
+Bytes72 = ByteVector[72]
 
 
-class InclusionList(Container):
-    slot: Slot
+# [New in Heze:EIP8483]
+class ValidatorPQRegistrationRequest(Container):
+    source_address: ExecutionAddress
+    validator_pubkey: BLSPubkey
+    pq_data: Bytes72
+
+
+# [New in Heze:EIP8483]
+class ValidatorPQRegistration(Container):
     validator_index: ValidatorIndex
-    dependent_root: Root
-    transactions: Transactions
+    pq_data: Bytes72
 
 
-class SignedInclusionList(Container):
-    message: InclusionList
-    signature: BLSSignature
+# [New in Heze:EIP8483]
+class BuilderPQRegistrationRequest(Container):
+    source_address: ExecutionAddress
+    builder_pubkey: BLSPubkey
+    pq_data: Bytes36
 
 
-# p2p: InclusionListsByIndices v1
-SignedInclusionLists = List[SignedInclusionList, MAX_REQUEST_INCLUSION_LIST]
+# [New in Heze:EIP8483]
+class BuilderPQRegistration(Container):
+    builder_pubkey: BLSPubkey
+    pq_data: Bytes36
 
 
-class InclusionListsByIndicesRequest(Container):
-    slot: Slot
-    dependent_root: Root
-    indices: InclusionListBits
+ValidatorPQRegistrationRequests = limited(
+    ProgressiveList[ValidatorPQRegistrationRequest],
+    MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+)
+ValidatorPQRegistrations = ProgressiveList[ValidatorPQRegistration]
+BuilderPQRegistrationRequests = limited(
+    ProgressiveList[BuilderPQRegistrationRequest],
+    MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+)
+BuilderPQRegistrations = ProgressiveList[BuilderPQRegistration]
 
 
-# [Modified in Heze:EIP7805]
-class ExecutionPayloadBid(ProgressiveContainer(active_fields=[1] * 13)):
-    parent_block_hash: Hash32
-    parent_block_root: Root
-    block_hash: Hash32
-    prev_randao: Bytes32
-    fee_recipient: ExecutionAddress
-    gas_limit: uint64
+# [Modified in Heze:EIP8483]
+class ExecutionRequests(ProgressiveContainer(active_fields=[1] * 7)):
+    deposits: DepositRequests
+    withdrawals: WithdrawalRequests
+    consolidations: ConsolidationRequests
+    builder_deposits: BuilderDepositRequests
+    builder_exits: BuilderExitRequests
+    # [New in Heze:EIP8483]
+    validator_pq_registrations: ValidatorPQRegistrationRequests
+    builder_pq_registrations: BuilderPQRegistrationRequests
+
+
+class NewPayloadRequest(ProgressiveContainer(active_fields=[1] * 4)):
+    execution_payload: ExecutionPayload
+    versioned_hashes: List[Bytes32, MAX_BLOB_COMMITMENTS_PER_BLOCK]
+    parent_beacon_block_root: Root
+    execution_requests: ExecutionRequests
+
+
+class ExecutionPayloadEnvelope(ProgressiveContainer(active_fields=[1] * 5)):
+    payload: ExecutionPayload
+    execution_requests: ExecutionRequests
     builder_index: BuilderIndex
-    slot: Slot
-    value: Gwei
-    execution_payment: Gwei
-    blob_kzg_commitments: ProgressiveList[KZGCommitment]
-    execution_requests_root: Root
-    # [New in Heze:EIP7805]
-    inclusion_list_bits: InclusionListBits
+    beacon_block_root: Root
+    parent_beacon_block_root: Root
 
 
-# [Modified in Heze:EIP7805]
-class SignedExecutionPayloadBid(Container):
-    message: ExecutionPayloadBid
+class SignedExecutionPayloadEnvelope(Container):
+    message: ExecutionPayloadEnvelope
     signature: BLSSignature
 
 
-def _active_fields(width: int, gaps: tuple[int, ...]) -> list[int]:
+def _active_fields(width: int, gaps: tuple[int, ...] = ()) -> list[int]:
     return [0 if index in gaps else 1 for index in range(width)]
 
 
@@ -101,15 +126,15 @@ def _active_fields(width: int, gaps: tuple[int, ...]) -> list[int]:
 class BeaconBlockBody(ProgressiveContainer(active_fields=_active_fields(13, (1, 6)))):
     randao_reveal: BLSSignature
     graffiti: Bytes32
-    proposer_slashings: ProgressiveList[ProposerSlashing]
-    attester_slashings: ProgressiveList[AttesterSlashing]
-    attestations: ProgressiveList[Attestation]
-    voluntary_exits: ProgressiveList[SignedVoluntaryExit]
+    proposer_slashings: ProposerSlashings
+    attester_slashings: AttesterSlashings
+    attestations: Attestations
+    voluntary_exits: VoluntaryExits
     sync_aggregate: SyncAggregate
-    bls_to_execution_changes: ProgressiveList[SignedBLSToExecutionChange]
-    # [Modified in Heze:EIP7805]
+    bls_to_execution_changes: BLSToExecutionChanges
     signed_execution_payload_bid: SignedExecutionPayloadBid
-    payload_attestations: ProgressiveList[PayloadAttestation]
+    payload_attestations: PayloadAttestations
+    # [Modified in Heze:EIP8483]
     parent_execution_requests: ExecutionRequests
 
 
@@ -126,8 +151,8 @@ class SignedBeaconBlock(Container):
     signature: BLSSignature
 
 
-# [Modified in Heze:EIP8015]
-class BeaconState(ProgressiveContainer(active_fields=_active_fields(46, (8, 9, 10, 28)))):
+# [Modified in Heze:EIP8015] [Modified in Heze:EIP8483]
+class BeaconState(ProgressiveContainer(active_fields=_active_fields(48, (8, 9, 10, 28)))):
     genesis_time: uint64
     genesis_validators_root: Root
     slot: Slot
@@ -136,17 +161,17 @@ class BeaconState(ProgressiveContainer(active_fields=_active_fields(46, (8, 9, 1
     block_roots: Vector[Root, SLOTS_PER_HISTORICAL_ROOT()]
     state_roots: Vector[Root, SLOTS_PER_HISTORICAL_ROOT()]
     historical_roots: List[Root, HISTORICAL_ROOTS_LIMIT]
-    validators: ProgressiveList[Validator]
-    balances: ProgressiveList[Gwei]
+    validators: Validators
+    balances: Balances
     randao_mixes: Vector[Bytes32, EPOCHS_PER_HISTORICAL_VECTOR()]
     slashings: Vector[Gwei, EPOCHS_PER_SLASHINGS_VECTOR()]
-    previous_epoch_participation: ProgressiveList[ParticipationFlags]
-    current_epoch_participation: ProgressiveList[ParticipationFlags]
+    previous_epoch_participation: EpochParticipation
+    current_epoch_participation: EpochParticipation
     justification_bits: Bitvector[JUSTIFICATION_BITS_LENGTH]
     previous_justified_checkpoint: Checkpoint
     current_justified_checkpoint: Checkpoint
     finalized_checkpoint: Checkpoint
-    inactivity_scores: ProgressiveList[uint64]
+    inactivity_scores: InactivityScores
     current_sync_committee: SyncCommittee
     next_sync_committee: SyncCommittee
     latest_block_hash: Hash32
@@ -158,31 +183,38 @@ class BeaconState(ProgressiveContainer(active_fields=_active_fields(46, (8, 9, 1
     earliest_exit_epoch: Epoch
     consolidation_balance_to_consume: Gwei
     earliest_consolidation_epoch: Epoch
-    pending_deposits: ProgressiveList[PendingDeposit]
-    pending_partial_withdrawals: ProgressiveList[PendingPartialWithdrawal]
-    pending_consolidations: ProgressiveList[PendingConsolidation]
+    pending_deposits: PendingDeposits
+    pending_partial_withdrawals: PendingPartialWithdrawals
+    pending_consolidations: PendingConsolidations
     proposer_lookahead: Vector[ValidatorIndex, proposer_lookahead_length()]
-    builders: ProgressiveList[Builder]
+    builders: Builders
     next_withdrawal_builder_index: BuilderIndex
     execution_payload_availability: Bitvector[SLOTS_PER_HISTORICAL_ROOT()]
     builder_pending_payments: Vector[BuilderPendingPayment, 2 * SLOTS_PER_EPOCH()]
-    builder_pending_withdrawals: ProgressiveList[BuilderPendingWithdrawal]
-    # [Modified in Heze:EIP7805]
+    builder_pending_withdrawals: BuilderPendingWithdrawals
     latest_execution_payload_bid: ExecutionPayloadBid
-    payload_expected_withdrawals: ProgressiveList[Withdrawal]
+    payload_expected_withdrawals: Withdrawals
     ptc_window: Vector[Vector[ValidatorIndex, PTC_SIZE()], (2 + MIN_SEED_LOOKAHEAD) * SLOTS_PER_EPOCH()]
+    # [New in Heze:EIP8483]
+    validator_pq_registrations: ValidatorPQRegistrations
+    builder_pq_registrations: BuilderPQRegistrations
 
 
 __all__ = [
-    "InclusionListBits",
-    "InclusionListCommittee",
-    "Transactions",
-    "InclusionList",
-    "SignedInclusionList",
-    "SignedInclusionLists",
-    "InclusionListsByIndicesRequest",
-    "ExecutionPayloadBid",
-    "SignedExecutionPayloadBid",
+    "Bytes36",
+    "Bytes72",
+    "ValidatorPQRegistrationRequest",
+    "ValidatorPQRegistration",
+    "BuilderPQRegistrationRequest",
+    "BuilderPQRegistration",
+    "ValidatorPQRegistrationRequests",
+    "ValidatorPQRegistrations",
+    "BuilderPQRegistrationRequests",
+    "BuilderPQRegistrations",
+    "ExecutionRequests",
+    "NewPayloadRequest",
+    "ExecutionPayloadEnvelope",
+    "SignedExecutionPayloadEnvelope",
     "BeaconBlockBody",
     "BeaconBlock",
     "SignedBeaconBlock",

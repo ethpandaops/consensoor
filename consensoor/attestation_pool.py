@@ -8,7 +8,7 @@ from typing import Union
 from .spec.constants import SLOTS_PER_EPOCH, MAX_VALIDATORS_PER_COMMITTEE, MAX_COMMITTEES_PER_SLOT
 from .spec.types.electra import Attestation as ElectraAttestation
 from .spec.types.phase0 import Phase0Attestation
-from .crypto import hash_tree_root, aggregate_signatures
+from .crypto import hash_tree_root, bls_aggregate_signatures
 
 AnyAttestation = Union[Phase0Attestation, ElectraAttestation]
 
@@ -224,9 +224,11 @@ class AttestationPool:
             )
 
         try:
-            aggregated_sig = aggregate_signatures(signatures)
+            aggregated_sig = bls_aggregate_signatures(signatures)
         except Exception as e:
             logger.warning(f"Failed to aggregate {len(signatures)} signatures: {e}, using first")
+            return aggregatable[0].attestation
+        if aggregated_sig is None:
             return aggregatable[0].attestation
 
         logger.debug(
@@ -325,9 +327,12 @@ class AttestationPool:
 
             sigs = [bytes(committee_map[ci][1]) for ci in sorted_committees]
             try:
-                aggregated_sig = aggregate_signatures(sigs)
+                aggregated_sig = bls_aggregate_signatures(sigs)
             except Exception as e:
                 logger.warning(f"Cross-committee signature aggregation failed: {e}")
+                result.extend(atts)
+                continue
+            if aggregated_sig is None:
                 result.extend(atts)
                 continue
 

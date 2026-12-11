@@ -100,6 +100,32 @@ def initiate_validator_exit(state: "BeaconState", index: int) -> None:
         exit_queue_epoch + MIN_VALIDATOR_WITHDRAWABILITY_DELAY
     )
 
+    # [New in Heze:EIP8483]
+    if hasattr(state, "validator_pq_registrations"):
+        remove_validator_pq_registration(state, index)
+
+
+def initiate_validator_consolidation(
+    state: "BeaconState", source_index: int, target_index: int
+) -> None:
+    """Initiate the consolidation of ``source_index`` into ``target_index`` (Electra)."""
+    from ...types.electra import PendingConsolidation
+
+    source_validator = state.validators[source_index]
+    source_validator.exit_epoch = compute_consolidation_epoch_and_update_churn(
+        state, int(source_validator.effective_balance)
+    )
+    source_validator.withdrawable_epoch = (
+        int(source_validator.exit_epoch) + MIN_VALIDATOR_WITHDRAWABILITY_DELAY
+    )
+    state.pending_consolidations.append(
+        PendingConsolidation(source_index=source_index, target_index=target_index)
+    )
+
+    # [New in Heze:EIP8483]
+    if hasattr(state, "validator_pq_registrations"):
+        remove_validator_pq_registration(state, source_index)
+
 
 def initiate_builder_exit(state: "BeaconState", builder_index: int) -> None:
     """Initiate the exit of a builder (Gloas EIP-7732).
@@ -112,6 +138,35 @@ def initiate_builder_exit(state: "BeaconState", builder_index: int) -> None:
     """
     builder = state.builders[builder_index]
     builder.withdrawable_epoch = get_current_epoch(state) + MIN_BUILDER_WITHDRAWABILITY_DELAY()
+
+    # [New in Heze:EIP8483]
+    if hasattr(state, "builder_pq_registrations"):
+        remove_builder_pq_registration(state, bytes(builder.pubkey))
+
+
+def _swap_remove(registrations, position: int) -> None:
+    last = len(registrations) - 1
+    if position != last:
+        registrations[position] = registrations[last]
+    registrations.pop()
+
+
+def remove_validator_pq_registration(state: "BeaconState", validator_index: int) -> None:
+    """[New in Heze:EIP8483] Drop the PQ registration of ``validator_index``, if any."""
+    registrations = state.validator_pq_registrations
+    for i, registration in enumerate(registrations.readonly_iter()):
+        if int(registration.validator_index) == int(validator_index):
+            _swap_remove(registrations, i)
+            return
+
+
+def remove_builder_pq_registration(state: "BeaconState", builder_pubkey: bytes) -> None:
+    """[New in Heze:EIP8483] Drop the PQ registration of ``builder_pubkey``, if any."""
+    registrations = state.builder_pq_registrations
+    for i, registration in enumerate(registrations.readonly_iter()):
+        if bytes(registration.builder_pubkey) == bytes(builder_pubkey):
+            _swap_remove(registrations, i)
+            return
 
 
 def get_min_slashing_penalty_quotient(state: "BeaconState") -> int:

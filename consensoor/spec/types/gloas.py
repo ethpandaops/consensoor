@@ -1,17 +1,16 @@
 """Gloas SSZ types (ePBS - Enshrined Proposer-Builder Separation).
 
-Updated for consensus-specs master + PR #4630 (EIP-7688: forward compatible
-consensus data structures). Gloas containers use ProgressiveContainer
-(EIP-7495) and unbounded ProgressiveList/ProgressiveBitlist/ProgressiveByteList
-(EIP-7916) instead of bounded List/Bitlist. Per-block limits formerly enforced
-by SSZ bounds are now asserted in the state transition (process_operations et
-al.).
+Gloas containers use ProgressiveContainer (EIP-7495) and
+ProgressiveList/ProgressiveBitlist/ProgressiveByteList (EIP-7916) instead of
+bounded List/Bitlist (EIP-7688). Named list types carry the spec's ``LIMIT``,
+which bounds deserialization but not merkleization (consensus-specs #5642).
 """
 
 from .base import (
     Container, Vector, List,
     Bitvector, Bitlist,
     ProgressiveContainer, ProgressiveList, ProgressiveBitlist, ProgressiveByteList,
+    limited,
     uint8, uint64, uint256, boolean,
     Bytes32, ByteVector, BLSPubkey, BLSSignature,
     Slot, Epoch, ValidatorIndex, Gwei, Root, Hash32, ExecutionAddress,
@@ -38,6 +37,19 @@ from ..constants import (
     JUSTIFICATION_BITS_LENGTH,
     MAX_BLOB_COMMITMENTS_PER_BLOCK,
     MAX_COMMITTEES_PER_SLOT,
+    MAX_VALIDATORS_PER_COMMITTEE,
+    MAX_ATTESTATIONS_ELECTRA,
+    MAX_ATTESTER_SLASHINGS_ELECTRA,
+    MAX_PROPOSER_SLASHINGS,
+    MAX_VOLUNTARY_EXITS,
+    MAX_BLS_TO_EXECUTION_CHANGES,
+    MAX_TRANSACTIONS_PER_PAYLOAD,
+    MAX_WITHDRAWALS_PER_PAYLOAD,
+    MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD,
+    MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD,
+    MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
+    MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD,
+    MAX_PAYLOAD_ATTESTATIONS,
     MAX_EXTRA_DATA_BYTES,
     BYTES_PER_LOGS_BLOOM,
     PTC_SIZE,
@@ -53,13 +65,39 @@ from .base import Checkpoint, Fork
 BuilderIndex = uint64
 PayloadStatus = uint8
 
-# [Modified in Gloas:EIP7688] progressive (unbounded) collection aliases
-AggregationBits = ProgressiveBitlist
-AttestingIndices = ProgressiveList[ValidatorIndex]
-Transaction = ProgressiveByteList
+# [Modified in Gloas:EIP7688] progressive collection aliases
+AggregationBits = limited(ProgressiveBitlist, MAX_VALIDATORS_PER_COMMITTEE() * MAX_COMMITTEES_PER_SLOT())
+AttestingIndices = limited(
+    ProgressiveList[ValidatorIndex], MAX_VALIDATORS_PER_COMMITTEE() * MAX_COMMITTEES_PER_SLOT()
+)
+Balances = ProgressiveList[Gwei]
+BlobKZGCommitments = limited(ProgressiveList[KZGCommitment], MAX_BLOB_COMMITMENTS_PER_BLOCK)
+BLSToExecutionChanges = limited(
+    ProgressiveList[SignedBLSToExecutionChange], MAX_BLS_TO_EXECUTION_CHANGES
+)
+ConsolidationRequests = limited(
+    ProgressiveList[ConsolidationRequest], MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD
+)
 DepositRequests = ProgressiveList[DepositRequest]
-WithdrawalRequests = ProgressiveList[WithdrawalRequest]
-ConsolidationRequests = ProgressiveList[ConsolidationRequest]
+Deposits = limited(ProgressiveList[Deposit], 0)
+EpochParticipation = ProgressiveList[ParticipationFlags]
+InactivityScores = ProgressiveList[uint64]
+PendingConsolidations = ProgressiveList[PendingConsolidation]
+PendingDeposits = ProgressiveList[PendingDeposit]
+PendingPartialWithdrawals = ProgressiveList[PendingPartialWithdrawal]
+ProposerSlashings = limited(ProgressiveList[ProposerSlashing], MAX_PROPOSER_SLASHINGS)
+Transaction = ProgressiveByteList
+Transactions = limited(ProgressiveList[Transaction], MAX_TRANSACTIONS_PER_PAYLOAD)
+Validators = ProgressiveList[Validator]
+VoluntaryExits = limited(ProgressiveList[SignedVoluntaryExit], MAX_VOLUNTARY_EXITS)
+WithdrawalRequests = limited(
+    ProgressiveList[WithdrawalRequest], MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD
+)
+Withdrawals = limited(ProgressiveList[Withdrawal], MAX_WITHDRAWALS_PER_PAYLOAD())
+# p2p / DAS
+CellsBitList = limited(ProgressiveBitlist, MAX_BLOB_COMMITMENTS_PER_BLOCK)
+DataColumn = limited(ProgressiveList[Cell], MAX_BLOB_COMMITMENTS_PER_BLOCK)
+KZGProofs = limited(ProgressiveList[KZGProof], MAX_BLOB_COMMITMENTS_PER_BLOCK)
 
 
 class ForkChoiceNode(Container):
@@ -71,23 +109,23 @@ class DataColumnSidecar(Container):
     """Gloas DataColumnSidecar - simplified compared to Fulu."""
     index: uint64
     # [Modified in Gloas:EIP7688]
-    column: ProgressiveList[Cell]
-    kzg_proofs: ProgressiveList[KZGProof]
+    column: DataColumn
+    kzg_proofs: KZGProofs
     slot: Slot
     beacon_block_root: Root
 
 
 class PartialDataColumnSidecar(Container):
     # [Modified in Gloas:EIP7688]
-    cells_present_bitmap: ProgressiveBitlist
-    partial_column: ProgressiveList[Cell]
-    kzg_proofs: ProgressiveList[KZGProof]
+    cells_present_bitmap: CellsBitList
+    partial_column: DataColumn
+    kzg_proofs: KZGProofs
 
 
 class PartialDataColumnPartsMetadata(Container):
     # [Modified in Gloas:EIP7688] CellsBitList = ProgressiveBitList (alpha.14)
-    available: ProgressiveBitlist
-    requests: ProgressiveBitlist
+    available: CellsBitList
+    requests: CellsBitList
 
 
 class PartialDataColumnGroupID(Container):
@@ -162,8 +200,15 @@ class BuilderExitRequest(Container):
     pubkey: BLSPubkey
 
 
-BuilderDepositRequests = ProgressiveList[BuilderDepositRequest]
-BuilderExitRequests = ProgressiveList[BuilderExitRequest]
+BuilderDepositRequests = limited(
+    ProgressiveList[BuilderDepositRequest], MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD
+)
+BuilderExitRequests = limited(
+    ProgressiveList[BuilderExitRequest], MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD
+)
+Builders = ProgressiveList[Builder]
+BuilderPendingWithdrawals = ProgressiveList[BuilderPendingWithdrawal]
+PayloadAttestations = limited(ProgressiveList[PayloadAttestation], MAX_PAYLOAD_ATTESTATIONS)
 
 
 # [Modified in Gloas:EIP7688]
@@ -196,6 +241,10 @@ class AttesterSlashing(Container):
     attestation_2: IndexedAttestation
 
 
+Attestations = limited(ProgressiveList[Attestation], MAX_ATTESTATIONS_ELECTRA())
+AttesterSlashings = limited(ProgressiveList[AttesterSlashing], MAX_ATTESTER_SLASHINGS_ELECTRA)
+
+
 class AggregateAndProof(Container):
     aggregator_index: ValidatorIndex
     aggregate: Attestation
@@ -224,8 +273,8 @@ class ExecutionPayload(ProgressiveContainer(active_fields=[1] * 19)):
     base_fee_per_gas: uint256
     block_hash: Hash32
     # [Modified in Gloas:EIP7688]
-    transactions: ProgressiveList[Transaction]
-    withdrawals: ProgressiveList[Withdrawal]
+    transactions: Transactions
+    withdrawals: Withdrawals
     blob_gas_used: uint64
     excess_blob_gas: uint64
     block_access_list: BlockAccessList
@@ -253,7 +302,7 @@ class ExecutionPayloadBid(ProgressiveContainer(active_fields=[1] * 12)):
     value: Gwei
     execution_payment: Gwei
     # [Modified in Gloas:EIP7688]
-    blob_kzg_commitments: ProgressiveList[KZGCommitment]
+    blob_kzg_commitments: BlobKZGCommitments
     execution_requests_root: Root
 
 
@@ -296,15 +345,15 @@ class BeaconBlockBody(ProgressiveContainer(active_fields=[1] * 13)):
     randao_reveal: BLSSignature
     eth1_data: Eth1Data
     graffiti: Bytes32
-    proposer_slashings: ProgressiveList[ProposerSlashing]
-    attester_slashings: ProgressiveList[AttesterSlashing]
-    attestations: ProgressiveList[Attestation]
-    deposits: ProgressiveList[Deposit]
-    voluntary_exits: ProgressiveList[SignedVoluntaryExit]
+    proposer_slashings: ProposerSlashings
+    attester_slashings: AttesterSlashings
+    attestations: Attestations
+    deposits: Deposits
+    voluntary_exits: VoluntaryExits
     sync_aggregate: SyncAggregate
-    bls_to_execution_changes: ProgressiveList[SignedBLSToExecutionChange]
+    bls_to_execution_changes: BLSToExecutionChanges
     signed_execution_payload_bid: SignedExecutionPayloadBid
-    payload_attestations: ProgressiveList[PayloadAttestation]
+    payload_attestations: PayloadAttestations
     parent_execution_requests: ExecutionRequests
 
 
@@ -340,19 +389,19 @@ class BeaconState(ProgressiveContainer(active_fields=[1] * 46)):
     eth1_data_votes: List[Eth1Data, EPOCHS_PER_ETH1_VOTING_PERIOD() * SLOTS_PER_EPOCH()]
     eth1_deposit_index: uint64
     # [Modified in Gloas:EIP7688]
-    validators: ProgressiveList[Validator]
-    balances: ProgressiveList[Gwei]
+    validators: Validators
+    balances: Balances
     randao_mixes: Vector[Bytes32, EPOCHS_PER_HISTORICAL_VECTOR()]
     slashings: Vector[Gwei, EPOCHS_PER_SLASHINGS_VECTOR()]
     # [Modified in Gloas:EIP7688]
-    previous_epoch_participation: ProgressiveList[ParticipationFlags]
-    current_epoch_participation: ProgressiveList[ParticipationFlags]
+    previous_epoch_participation: EpochParticipation
+    current_epoch_participation: EpochParticipation
     justification_bits: Bitvector[JUSTIFICATION_BITS_LENGTH]
     previous_justified_checkpoint: Checkpoint
     current_justified_checkpoint: Checkpoint
     finalized_checkpoint: Checkpoint
     # [Modified in Gloas:EIP7688]
-    inactivity_scores: ProgressiveList[uint64]
+    inactivity_scores: InactivityScores
     current_sync_committee: SyncCommittee
     next_sync_committee: SyncCommittee
     # [New in Gloas:EIP7732] Replaces latest_execution_payload_header
@@ -367,18 +416,18 @@ class BeaconState(ProgressiveContainer(active_fields=[1] * 46)):
     consolidation_balance_to_consume: Gwei
     earliest_consolidation_epoch: Epoch
     # [Modified in Gloas:EIP7688]
-    pending_deposits: ProgressiveList[PendingDeposit]
-    pending_partial_withdrawals: ProgressiveList[PendingPartialWithdrawal]
-    pending_consolidations: ProgressiveList[PendingConsolidation]
+    pending_deposits: PendingDeposits
+    pending_partial_withdrawals: PendingPartialWithdrawals
+    pending_consolidations: PendingConsolidations
     proposer_lookahead: Vector[ValidatorIndex, proposer_lookahead_length()]
     # [New in Gloas:EIP7732] ePBS additions follow
-    builders: ProgressiveList[Builder]
+    builders: Builders
     next_withdrawal_builder_index: BuilderIndex
     execution_payload_availability: Bitvector[SLOTS_PER_HISTORICAL_ROOT()]
     builder_pending_payments: Vector[BuilderPendingPayment, 2 * SLOTS_PER_EPOCH()]
-    builder_pending_withdrawals: ProgressiveList[BuilderPendingWithdrawal]
+    builder_pending_withdrawals: BuilderPendingWithdrawals
     latest_execution_payload_bid: ExecutionPayloadBid
-    payload_expected_withdrawals: ProgressiveList[Withdrawal]
+    payload_expected_withdrawals: Withdrawals
     # [New in Gloas:EIP7732] PTC window
     ptc_window: Vector[Vector[ValidatorIndex, PTC_SIZE()], (2 + MIN_SEED_LOOKAHEAD) * SLOTS_PER_EPOCH()]
 
@@ -438,7 +487,29 @@ __all__ = [
     "BlockAccessList",
     "AggregationBits",
     "AttestingIndices",
+    "Attestations",
+    "AttesterSlashings",
+    "Balances",
+    "BlobKZGCommitments",
+    "BLSToExecutionChanges",
+    "Builders",
+    "BuilderPendingWithdrawals",
+    "CellsBitList",
+    "DataColumn",
+    "Deposits",
+    "EpochParticipation",
+    "InactivityScores",
+    "KZGProofs",
+    "PayloadAttestations",
+    "PendingConsolidations",
+    "PendingDeposits",
+    "PendingPartialWithdrawals",
+    "ProposerSlashings",
     "Transaction",
+    "Transactions",
+    "Validators",
+    "VoluntaryExits",
+    "Withdrawals",
     "Attestation",
     "IndexedAttestation",
     "AttesterSlashing",

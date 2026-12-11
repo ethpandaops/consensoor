@@ -50,6 +50,7 @@ from .spec.network_config import (
     load_config as load_network_config,
     load_config_from_upstream,
     get_config,
+    GLOAS_FORKS,
 )
 from .spec.constants import SLOTS_PER_EPOCH, MIN_SEED_LOOKAHEAD, NUMBER_OF_COLUMNS
 from .spec.state_transition import process_slots
@@ -111,7 +112,10 @@ def decode_signed_beacon_block(ssz_bytes: bytes) -> AnySignedBeaconBlock:
 
         # Order newest-active-fork first; only the schemas the slot can
         # actually belong to are tried, and the first hit wins.
-        if fork_active("heze_fork_epoch"):
+        if fork_active("eip7805_fork_epoch"):
+            from .spec.types.eip7805 import SignedBeaconBlock as SignedEip7805BeaconBlock
+            candidates.append(("EIP-7805", SignedEip7805BeaconBlock))
+        if config.is_heze_active(epoch):
             from .spec.types.heze import SignedBeaconBlock as SignedHezeBeaconBlock
             candidates.append(("Heze", SignedHezeBeaconBlock))
         if fork_active("gloas_fork_epoch"):
@@ -125,8 +129,10 @@ def decode_signed_beacon_block(ssz_bytes: bytes) -> AnySignedBeaconBlock:
         candidates.append(("Bellatrix", SignedBellatrixBeaconBlock))
     else:
         logger.debug("Slot peek failed, brute-forcing decode")
+        from .spec.types.eip7805 import SignedBeaconBlock as SignedEip7805BeaconBlock
         from .spec.types.heze import SignedBeaconBlock as SignedHezeBeaconBlock
         candidates = [
+            ("EIP-7805", SignedEip7805BeaconBlock),
             ("Heze", SignedHezeBeaconBlock),
             ("Gloas", SignedBeaconBlock),
             ("Electra/Fulu", SignedElectraBeaconBlock),
@@ -204,7 +210,7 @@ class BeaconNode:
         self.api_validator_indices: set[int] = set()
         from .payload_attestation_pool import PayloadAttestationPool
         self.payload_attestation_pool = PayloadAttestationPool()
-        # Heze (EIP-7805, FOCIL) inclusion list runtime
+        # EIP-7805 (FOCIL) inclusion list runtime
         from .focil import FocilService
         self.focil = FocilService(self)
         # Gloas proposer preferences seen via gossip (or self-published),
@@ -408,8 +414,10 @@ class BeaconNode:
         with open(path, "rb") as f:
             ssz_bytes = f.read()
 
+        from .spec.types.eip7805 import BeaconState as Eip7805BeaconState
         from .spec.types.heze import BeaconState as HezeBeaconState
         state_types = [
+            ("EIP7805", Eip7805BeaconState),
             ("Heze", HezeBeaconState),
             ("Gloas", BeaconState),
             ("Fulu", FuluBeaconState),
@@ -423,14 +431,16 @@ class BeaconNode:
 
         detected_fork = None
         _cfg = get_config()
-        _heze_versions = {bytes(_cfg.heze_fork_version)}
+        _heze_versions = {
+            bytes(_cfg.heze_fork_version),
+            bytes(_cfg.eip7805_fork_version),
+            bytes(_cfg.eip8198_fork_version),
+        }
         for fork_name, state_type in state_types:
             try:
                 self.state = state_type.decode_bytes(ssz_bytes)
                 fork_version = bytes(self.state.fork.current_version)
-                # Heze and Gloas states differ only in the bid's trailing
-                # bitvector; trust the fork version to disambiguate.
-                if fork_name == "Heze" and fork_version not in _heze_versions:
+                if fork_name in ("EIP7805", "Heze") and fork_version not in _heze_versions:
                     raise ValueError(f"fork version {fork_version.hex()} is not Heze")
                 logger.info(f"Genesis state parsed as {fork_name} format (fork_version={fork_version.hex()})")
                 detected_fork = fork_name.lower()
@@ -453,12 +463,15 @@ class BeaconNode:
             config.capella_fork_epoch = 0
             config.bellatrix_fork_epoch = 0
             config.altair_fork_epoch = 0
-        elif detected_fork == "heze":
-            if config.heze_fork_epoch == FAR_FUTURE_EPOCH and bytes(
-                self.state.fork.current_version
-            ) == bytes(config.heze_fork_version):
-                config.heze_fork_epoch = 0
-            for attr in ("gloas", "fulu", "electra", "deneb", "capella", "bellatrix", "altair"):
+        elif detected_fork in ("heze", "eip7805"):
+            genesis_version = bytes(self.state.fork.current_version)
+            for attr in ("heze", "eip7805", "eip8198"):
+                if getattr(config, f"{attr}_fork_epoch") == FAR_FUTURE_EPOCH and (
+                    genesis_version == bytes(getattr(config, f"{attr}_fork_version"))
+                    or attr == detected_fork
+                ):
+                    setattr(config, f"{attr}_fork_epoch", 0)
+            for attr in ("heze", "gloas", "fulu", "electra", "deneb", "capella", "bellatrix", "altair"):
                 if getattr(config, f"{attr}_fork_epoch") == FAR_FUTURE_EPOCH:
                     setattr(config, f"{attr}_fork_epoch", 0)
         elif detected_fork == "gloas" and config.gloas_fork_epoch == FAR_FUTURE_EPOCH:
@@ -483,23 +496,22 @@ class BeaconNode:
         # the genesis block's body_root and as a patch for
         # state.latest_block_header.body_root — see body_root reconciliation
         # below.
-        if detected_fork in ("gloas", "heze"):
-            if detected_fork == "heze":
-                from .spec.types.heze import (
-                    BeaconBlockBody as GloasBeaconBlockBody,
-                    BeaconBlock as GloasBeaconBlock,
-                    SignedBeaconBlock as SignedGloasBeaconBlock,
-                    ExecutionPayloadBid as GloasExecutionPayloadBid,
-                    SignedExecutionPayloadBid as GloasSignedExecutionPayloadBid,
-                )
-            else:
-                from .spec.types.gloas import (
-                    BeaconBlockBody as GloasBeaconBlockBody,
-                    BeaconBlock as GloasBeaconBlock,
-                    SignedBeaconBlock as SignedGloasBeaconBlock,
-                    ExecutionPayloadBid as GloasExecutionPayloadBid,
-                    SignedExecutionPayloadBid as GloasSignedExecutionPayloadBid,
-                )
+        if detected_fork in ("gloas", "heze", "eip7805"):
+            from .spec.types import eip7805 as eip7805_types, gloas as gloas_types, heze as heze_types
+
+            def genesis_type(name: str):
+                modules = {
+                    "gloas": (gloas_types,),
+                    "heze": (heze_types, gloas_types),
+                    "eip7805": (eip7805_types, heze_types, gloas_types),
+                }[detected_fork]
+                return next(getattr(m, name) for m in modules if name in m.__all__)
+
+            GloasBeaconBlockBody = genesis_type("BeaconBlockBody")
+            GloasBeaconBlock = genesis_type("BeaconBlock")
+            SignedGloasBeaconBlock = genesis_type("SignedBeaconBlock")
+            GloasExecutionPayloadBid = genesis_type("ExecutionPayloadBid")
+            GloasSignedExecutionPayloadBid = genesis_type("SignedExecutionPayloadBid")
             # Mirror state.latest_execution_payload_bid into the genesis
             # body's signed_execution_payload_bid.message — lighthouse does
             # this so its genesis body_root != prysm's. Prysm uses empty
@@ -522,7 +534,7 @@ class BeaconNode:
                 execution_requests_root=state_bid.execution_requests_root,
                 **(
                     {"inclusion_list_bits": state_bid.inclusion_list_bits}
-                    if detected_fork == "heze" else {}
+                    if detected_fork == "eip7805" else {}
                 ),
             )
             genesis_signed_bid = GloasSignedExecutionPayloadBid(
@@ -582,7 +594,7 @@ class BeaconNode:
         genesis_state_root = hash_tree_root(self.state)
         logger.info(f"Computed genesis state root: {genesis_state_root.hex()}")
 
-        if detected_fork in ("gloas", "heze"):
+        if detected_fork in ("gloas", "heze", "eip7805"):
             genesis_block = GloasBeaconBlock(
                 slot=int(header.slot),
                 proposer_index=int(header.proposer_index),
@@ -1370,7 +1382,7 @@ class BeaconNode:
             self.beacon_gossip.subscribe_execution_payloads(self._on_p2p_execution_payload)
             self.beacon_gossip.subscribe_payload_attestation_messages(self._on_p2p_payload_attestation_message)
             self.beacon_gossip.subscribe_proposer_preferences(self._on_p2p_proposer_preferences)
-            # Heze (FOCIL): inclusion list gossip + InclusionListsByIndices serving
+            # EIP-7805 (FOCIL): inclusion list gossip + InclusionListsByIndices serving
             from .focil import PROTO_INCLUSION_LISTS_BY_INDICES
             self.beacon_gossip.subscribe_inclusion_lists(self.focil.on_gossip)
             self.beacon_gossip.set_raw_rpc_provider(
@@ -1564,6 +1576,8 @@ class BeaconNode:
             (net_config.fulu_fork_epoch, net_config.fulu_fork_version),
             (net_config.gloas_fork_epoch, net_config.gloas_fork_version),
             (net_config.heze_fork_epoch, net_config.heze_fork_version),
+            (net_config.eip7805_fork_epoch, net_config.eip7805_fork_version),
+            (net_config.eip8198_fork_epoch, net_config.eip8198_fork_version),
         ]
 
         # [Modified in Fulu:EIP7892] (specs #5706)
@@ -1607,6 +1621,8 @@ class BeaconNode:
             (net_config.fulu_fork_version, "fulu"),
             (net_config.gloas_fork_version, "gloas"),
             (net_config.heze_fork_version, "heze"),
+            (net_config.eip7805_fork_version, "eip7805"),
+            (net_config.eip8198_fork_version, "eip8198"),
         ]
 
         fork_epochs = [
@@ -1619,6 +1635,8 @@ class BeaconNode:
             net_config.fulu_fork_epoch,
             net_config.gloas_fork_epoch,
             net_config.heze_fork_epoch,
+            net_config.eip7805_fork_epoch,
+            net_config.eip8198_fork_epoch,
         ]
 
         for i, (fork_version, fork_name) in enumerate(forks):
@@ -1842,8 +1860,8 @@ class BeaconNode:
             if network_config.is_gloas_active(int(slot) // SLOTS_PER_EPOCH()):
                 payload_attributes["slotNumber"] = hex(int(slot))
                 payload_attributes["targetGasLimit"] = hex(self._target_gas_limit_for_slot(slot))
-            if network_config.is_heze_active(int(slot) // SLOTS_PER_EPOCH()):
-                # [New in Heze:EIP7805] PayloadAttributesV5
+            if network_config.is_eip7805_active(int(slot) // SLOTS_PER_EPOCH()):
+                # [New in EIP7805] PayloadAttributesV5
                 payload_attributes["inclusionListTransactions"] = [
                     "0x" + tx.hex()
                     for tx in self.focil.payload_attribute_transactions(
@@ -1916,7 +1934,7 @@ class BeaconNode:
         while self._running:
             try:
                 now = time.time()
-                # [Heze:EIP8198] piecewise slot clock over get_slot_durations
+                # [EIP-8198] piecewise slot clock over get_slot_durations
                 current_slot = self._wall_slot(now)
                 slot_start_time = self._slot_start_time(current_slot)
                 time_into_slot = now - slot_start_time
@@ -1930,7 +1948,7 @@ class BeaconNode:
                 ptc_offset = network_config.get_payload_attestation_due_offset(current_epoch)
                 aggregate_offset = network_config.get_aggregate_due_offset(current_epoch)
                 gloas_active = network_config.is_gloas_active(current_epoch)
-                heze_active = network_config.is_heze_active(current_epoch)
+                focil_active = network_config.is_eip7805_active(current_epoch)
 
                 # Phase 1: Slot start - propose blocks and update forkchoice
                 if current_slot > last_slot_processed:
@@ -1959,13 +1977,13 @@ class BeaconNode:
                 # expected_block_root filter then drops all of ours,
                 # which is why our 83 sync committee validators never
                 # appear in any block's sync_aggregate.
-                # Heze (FOCIL): IL committee members publish their inclusion
+                # EIP-7805 (FOCIL): IL committee members publish their inclusion
                 # list well before INCLUSION_LIST_DUE_BPS, built on the head
                 # once this slot's block has had the attestation window to
                 # land. Kicked off before attestation production (which can
                 # take seconds of BLS work) so short slots don't make it late.
                 if (
-                    heze_active
+                    focil_active
                     and current_slot > last_il_slot
                     and time_into_slot >= attestation_offset
                 ):
@@ -2074,7 +2092,7 @@ class BeaconNode:
 
         if slot % slots_per_epoch == 0:
             logger.info(f"New epoch: {epoch}")
-            if get_config().is_heze_active(epoch):
+            if get_config().is_eip7805_active(epoch):
                 logger.info(f"[IL] stats: {dict(self.focil.stats)}")
             # Prune old attestations from pool
             self.attestation_pool.prune(slot)
@@ -2265,8 +2283,8 @@ class BeaconNode:
                 payload_attributes["targetGasLimit"] = hex(
                     self._target_gas_limit_for_slot(next_slot)
                 )
-            if network_config.is_heze_active(int(next_slot) // SLOTS_PER_EPOCH()):
-                # [New in Heze:EIP7805] PayloadAttributesV5: ILs of slot next_slot - 1
+            if network_config.is_eip7805_active(int(next_slot) // SLOTS_PER_EPOCH()):
+                # [New in EIP7805] PayloadAttributesV5: ILs of slot next_slot - 1
                 il_txs = self.focil.payload_attribute_transactions(
                     int(next_slot), prep_head_root
                 )
@@ -3153,9 +3171,10 @@ class BeaconNode:
             execution_requests: List of execution requests
             blobs_bundle: Optional blobs bundle from EL
         """
-        from .spec.types.gloas import SignedExecutionPayloadEnvelope
+        from .spec.types.forks import type_at_slot
         from .spec.types import BLSSignature
 
+        SignedExecutionPayloadEnvelope = type_at_slot("SignedExecutionPayloadEnvelope", slot)
         parent_beacon_block_root = bytes(self.state.latest_block_header.parent_root)
         envelope = self._build_execution_payload_envelope(
             beacon_block_root, parent_beacon_block_root, execution_payload_dict, execution_requests
@@ -3229,17 +3248,19 @@ class BeaconNode:
         execution_requests: list,
     ):
         """Unsigned self-build ExecutionPayloadEnvelope for an EL payload."""
-        from .spec.types.gloas import ExecutionPayloadEnvelope
+        from .spec.types.forks import type_at_slot
         from .spec.types import Root
         from .spec.constants import BUILDER_INDEX_SELF_BUILD
 
         execution_payload = self.block_builder._build_execution_payload(
             execution_payload_dict, "gloas"
         )
-        # The block builder's decoder yields the Gloas ExecutionRequests
-        # (EIP-8282 builder fields) so the root matches bid.execution_requests_root.
+        slot = int(execution_payload.slot_number)
+        ExecutionPayloadEnvelope = type_at_slot("ExecutionPayloadEnvelope", slot)
+        # Decoded into the fork's ExecutionRequests so the root matches
+        # bid.execution_requests_root.
         exec_requests_obj = self.block_builder._decode_execution_requests_hex(
-            execution_requests, gloas=True
+            execution_requests, gloas=True, requests_cls=type_at_slot("ExecutionRequests", slot)
         )
         return ExecutionPayloadEnvelope(
             payload=execution_payload,
@@ -4355,7 +4376,7 @@ class BeaconNode:
 
         if fork is None:
             fork = get_config().fork_name_at_slot(self._wall_slot() if self._genesis_time else self.head_slot)
-        if fork in ("gloas", "heze"):
+        if fork in GLOAS_FORKS:
             return GloasAttesterSlashing
         if fork in ("electra", "fulu"):
             return ElectraAttesterSlashing
@@ -4528,9 +4549,9 @@ class BeaconNode:
     async def _on_p2p_execution_payload(self, data: bytes, from_peer: str) -> None:
         """Handle an execution payload envelope received via libp2p gossipsub."""
         try:
-            from .spec.types.gloas import SignedExecutionPayloadEnvelope
+            from .spec.types.forks import decode_any
 
-            signed_envelope = SignedExecutionPayloadEnvelope.decode_bytes(data)
+            signed_envelope = decode_any("SignedExecutionPayloadEnvelope", data)
             envelope = signed_envelope.message
             slot = self._envelope_slot(envelope)
             beacon_block_root = bytes(envelope.beacon_block_root)
@@ -5355,6 +5376,9 @@ class BeaconNode:
             # [New in Gloas:EIP8282]
             (0x03, "builder_deposits"),
             (0x04, "builder_exits"),
+            # [New in Heze:EIP8483]
+            (0x05, "validator_pq_registrations"),
+            (0x06, "builder_pq_registrations"),
         ):
             data = _concat(getattr(execution_requests, attr, ()) or ())
             if data:
@@ -5389,7 +5413,7 @@ class BeaconNode:
     def _is_head_payload_revealed(self, bid_hash: bytes) -> bool:
         """True if the payload committed by the head's bid is known to us —
         our EL validated it, or we hold its envelope (gossip/req-resp/self)."""
-        # [Heze:EIP7805] a payload that does not satisfy the inclusion lists
+        # [EIP7805] a payload that does not satisfy the inclusion lists
         # is never extended: build on the head block's EMPTY variant.
         if self.head_root and self.__dict__.get("_il_satisfaction", {}).get(bytes(self.head_root)) is False:
             return False
@@ -5793,7 +5817,7 @@ class BeaconNode:
                         if status.inclusion_list_satisfied is not None else ""
                     )
                 )
-                # [Heze] a VALID payload that ignores the ILs stays valid but
+                # [EIP7805] a VALID payload that ignores the ILs stays valid but
                 # fork choice must not extend it.
                 self.focil.record_satisfaction(block_root, status.inclusion_list_satisfied)
                 self._el_validated_hashes.add(bytes(envelope.payload.block_hash))
@@ -5850,7 +5874,7 @@ class BeaconNode:
             logger.error(f"Failed to update forkchoice: {e}")
 
     # ------------------------------------------------------------------
-    # Heze (FOCIL) hooks
+    # EIP-7805 (FOCIL) hooks
     # ------------------------------------------------------------------
 
     async def _produce_inclusion_lists_safe(self, slot: int) -> None:
@@ -5865,7 +5889,7 @@ class BeaconNode:
                 pass
 
     async def _inclusion_list_refresh_loop(self) -> None:
-        """Heze: the next slot's payload is requested at slot start, before
+        """EIP-7805: the next slot's payload is requested at slot start, before
         that slot's inclusion lists exist. Just past INCLUSION_LIST_DUE the
         fcU is re-issued with the IL transactions, leaving the EL the rest of
         the slot to rebuild. Runs on its own so attestation/PTC work in the
@@ -5888,7 +5912,7 @@ class BeaconNode:
                 fire_at = self._slot_start_time(slot) + offset
                 if slot > last_slot and now >= fire_at:
                     last_slot = slot
-                    if config.is_heze_active(epoch) or config.is_heze_active((slot + 1) // SLOTS_PER_EPOCH()):
+                    if config.is_eip7805_active(epoch) or config.is_eip7805_active((slot + 1) // SLOTS_PER_EPOCH()):
                         asyncio.create_task(self._refresh_payload_with_inclusion_lists(slot))
                     fire_at = self._slot_start_time(slot + 1) + offset
                 elif slot <= last_slot:
@@ -5913,7 +5937,7 @@ class BeaconNode:
         return self.focil.bits_for_bid(state, slot, parent_block_root)
 
     # ------------------------------------------------------------------
-    # Heze (EIP-8198) slot clock: every wall-clock <-> slot conversion goes through
+    # EIP-8198 slot clock: every wall-clock <-> slot conversion goes through
     # the piecewise get_slot_durations, never a fixed slot length.
     # ------------------------------------------------------------------
 

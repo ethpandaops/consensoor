@@ -1,7 +1,7 @@
 """Spec fork choice (phase0 base + Gloas/ePBS modifications).
 
 A faithful port of ``specs/phase0/fork-choice.md`` with the Gloas overrides
-from ``specs/gloas/fork-choice.md`` (consensus-specs v1.7.0-beta.4):
+from ``specs/gloas/fork-choice.md`` (consensus-specs v1.7.0-beta.6):
 ``Store``, ``on_tick``/``on_block``/``on_attestation``/``on_attester_slashing``,
 ``on_execution_payload_envelope``/``on_payload_attestation_message`` and
 ``get_head`` over (root, payload_status) fork-choice nodes.
@@ -57,12 +57,8 @@ def SLOT_DURATION_MS() -> int:
     return int(get_config().slot_duration_ms)
 
 
-def PAYLOAD_TIMELY_THRESHOLD() -> int:
-    return PTC_SIZE() // 2
-
-
-def DATA_AVAILABILITY_TIMELY_THRESHOLD() -> int:
-    return PTC_SIZE() // 2
+PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR = 2
+DATA_AVAILABILITY_THRESHOLD_DENOMINATOR = 2
 
 
 def PROPOSER_SCORE_BOOST() -> int:
@@ -129,12 +125,12 @@ class Store:
     payloads: Dict[bytes, object]
     payload_timeliness_vote: Dict[bytes, List[Optional[bool]]]
     payload_data_availability_vote: Dict[bytes, List[Optional[bool]]]
-    # [New in Heze:EIP7805] beacon block root -> payload satisfied the ILs
+    # [New in EIP7805] beacon block root -> payload satisfied the ILs
     payload_inclusion_list_satisfaction: Dict[bytes, bool] = field(default_factory=dict)
     # implementation hooks
     is_data_available: Callable[[bytes], bool] = field(default=lambda root: True)
     verify_new_payload: Callable[..., bool] = field(default=lambda *a, **k: True)
-    # [New in Heze:EIP7805] ExecutionEngine.is_inclusion_list_satisfied
+    # [New in EIP7805] ExecutionEngine.is_inclusion_list_satisfied
     is_inclusion_list_satisfied: Callable[..., bool] = field(default=lambda *a, **k: True)
     # performance: plain-python index of the immutable per-block facts the
     # hot paths need (slot, parent_root, bid block_hash, parent payload
@@ -171,6 +167,8 @@ def get_forkchoice_store(anchor_state, anchor_block, is_data_available=None, ver
         # a node anchoring mid-chain does receive votes for the anchor slot.
         payload_timeliness_vote={anchor_root: [None] * PTC_SIZE()},
         payload_data_availability_vote={anchor_root: [None] * PTC_SIZE()},
+        # [New in EIP7805]
+        payload_inclusion_list_satisfaction={anchor_root: True},
     )
     _index_block(store, anchor_root, anchor_block)
     if is_data_available is not None:
@@ -184,7 +182,7 @@ def get_forkchoice_store(anchor_state, anchor_block, is_data_available=None, ver
 
 
 def get_slots_since_genesis(store: Store) -> int:
-    # [Modified in Heze:EIP8198] piecewise over get_slot_durations
+    # [Modified in EIP8198] piecewise over get_slot_durations
     return get_config().compute_slot_at_time_ms(
         seconds_to_milliseconds(store.genesis_time), seconds_to_milliseconds(store.time)
     )
@@ -217,13 +215,14 @@ def seconds_to_milliseconds(seconds: int) -> int:
 
 
 def get_slot_component_duration_ms(basis_points: int, slot: int | None = None) -> int:
-    """Deadline offset in ms. [Modified in Heze:EIP8198] priced at the slot
+    """Deadline offset in ms. [Modified in EIP8198] priced at the slot
     duration in effect at ``slot`` (genesis duration when omitted)."""
     config = get_config()
     duration = (
         config.genesis_slot_duration_ms if slot is None else config.get_slot_duration_ms_at_slot(slot)
     )
-    return basis_points * duration // BASIS_POINTS
+    # rounded to the nearest millisecond (specs #5756)
+    return (basis_points * duration + BASIS_POINTS // 2) // BASIS_POINTS
 
 
 def get_attestation_due_ms(slot: int | None = None) -> int:
@@ -247,7 +246,7 @@ def get_payload_attestation_due_ms(slot: int | None = None) -> int:
 
 
 def get_inclusion_list_due_ms(slot: int | None = None) -> int:
-    """[New in Heze:EIP7805]"""
+    """[New in EIP7805]"""
     return get_slot_component_duration_ms(int(get_config().inclusion_list_due_bps), slot)
 
 
@@ -263,7 +262,8 @@ def payload_timeliness(store: Store, root: bytes, timely: bool) -> bool:
     if not is_payload_verified(store, root):
         return not timely
     votes = store.payload_timeliness_vote[root]
-    return sum(vote == timely for vote in votes) > PAYLOAD_TIMELY_THRESHOLD()
+    threshold = PTC_SIZE() // PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR
+    return sum(vote == timely for vote in votes) > threshold
 
 
 def payload_data_availability(store: Store, root: bytes, available: bool) -> bool:
@@ -271,7 +271,8 @@ def payload_data_availability(store: Store, root: bytes, available: bool) -> boo
     if not is_payload_verified(store, root):
         return not available
     votes = store.payload_data_availability_vote[root]
-    return sum(vote == available for vote in votes) > DATA_AVAILABILITY_TIMELY_THRESHOLD()
+    threshold = PTC_SIZE() // DATA_AVAILABILITY_THRESHOLD_DENOMINATOR
+    return sum(vote == available for vote in votes) > threshold
 
 
 def _bid(block):
@@ -435,9 +436,9 @@ def should_build_on_full(store: Store, head: ForkChoiceNode, slot: int) -> bool:
 
 
 def is_payload_inclusion_list_satisfied(store: Store, root: bytes) -> bool:
-    """[New in Heze:EIP7805] A payload not locally available never satisfies.
+    """[New in EIP7805] A payload not locally available never satisfies.
 
-    Pre-Heze payloads have no entry and are treated as satisfied.
+    Pre-EIP-7805 payloads have no entry and are treated as satisfied.
     """
     if not is_payload_verified(store, root):
         return False
@@ -448,7 +449,7 @@ def should_extend_payload(store: Store, root: bytes) -> bool:
     assert _meta(store, root)[0] + 1 == get_current_slot(store)
     if not is_payload_verified(store, root):
         return False
-    # [New in Heze:EIP7805]
+    # [New in EIP7805]
     if not is_payload_inclusion_list_satisfied(store, root):
         return False
     proposer_root = store.proposer_boost_root
@@ -920,11 +921,15 @@ def on_execution_payload_envelope(store: Store, signed_envelope) -> None:
     envelope = signed_envelope.message
     root = bytes(envelope.beacon_block_root)
     assert root in store.block_states
+    focil = hasattr(_bid(store.blocks[root]), "inclusion_list_bits")
+    # [New in EIP7805] return early if the payload is already known
+    if focil and is_payload_verified(store, root):
+        return
     assert store.is_data_available(root)
     state = store.block_states[root]
     verify_execution_payload_envelope(store, state, signed_envelope)
-    # [New in Heze:EIP7805]
-    if hasattr(_bid(store.blocks[root]), "inclusion_list_bits"):
+    # [New in EIP7805]
+    if focil:
         record_payload_inclusion_list_satisfaction(
             store, root, store.is_inclusion_list_satisfied(root, envelope.payload)
         )
@@ -995,9 +1000,9 @@ def on_execution_payload_envelope_trusted(
     """Record an envelope the node already verified (signature, bid
     consistency, EL newPayload). Returns False if the block is unknown.
 
-    ``inclusion_list_satisfied`` is the EL's PayloadStatusV2 verdict (Heze);
-    None means not a Heze payload or not yet validated (optimistically
-    satisfied per heze/optimistic-sync.md).
+    ``inclusion_list_satisfied`` is the EL's PayloadStatusV2 verdict (EIP-7805);
+    None means not an EIP-7805 payload or not yet validated (optimistically
+    satisfied per _features/eip7805/optimistic-sync.md).
     """
     root = bytes(signed_envelope.message.beacon_block_root)
     if root not in store.block_states:
@@ -1009,7 +1014,7 @@ def on_execution_payload_envelope_trusted(
 
 
 def record_payload_inclusion_list_satisfaction(store: Store, root: bytes, satisfied: bool) -> None:
-    """[New in Heze:EIP7805] A payload recorded as satisfied stays satisfied."""
+    """[New in EIP7805] A payload recorded as satisfied stays satisfied."""
     if store.payload_inclusion_list_satisfaction.get(root) is True:
         return
     store.payload_inclusion_list_satisfaction[root] = bool(satisfied)
@@ -1033,7 +1038,7 @@ def is_valid_dependent_root(store: Store, root: bytes, dependent_slot: int) -> b
 
 
 def on_inclusion_list(store: Store, signed_inclusion_list, timely: Optional[bool] = None) -> None:
-    """[New in Heze:EIP7805] ``on_inclusion_list``; raises on invalid input.
+    """[New in EIP7805] ``on_inclusion_list``; raises on invalid input.
 
     ``timely`` may be supplied by the caller (gossip arrival time); otherwise
     it is derived from the store clock as in the spec.

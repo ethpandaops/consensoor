@@ -211,7 +211,12 @@ class StateSyncManager:
 
     def _decode_state(self, state_bytes: bytes) -> Optional[AnyBeaconState]:
         """Decode state bytes, trying different fork types."""
+        from ..spec.types.eip7805 import BeaconState as Eip7805BeaconState
+        from ..spec.types.heze import BeaconState as HezeBeaconState
+
         for state_type, name in [
+            (Eip7805BeaconState, "EIP-7805"),
+            (HezeBeaconState, "Heze"),
             (BeaconState, "Gloas"),
             (FuluBeaconState, "Fulu"),
             (ElectraBeaconState, "Electra"),

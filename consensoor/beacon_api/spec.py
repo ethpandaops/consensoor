@@ -47,6 +47,10 @@ def build_spec_response() -> dict:
         "GLOAS_FORK_EPOCH": str(net_config.gloas_fork_epoch),
         "HEZE_FORK_VERSION": to_hex(net_config.heze_fork_version, 4),
         "HEZE_FORK_EPOCH": str(net_config.heze_fork_epoch),
+        "EIP7805_FORK_VERSION": to_hex(net_config.eip7805_fork_version, 4),
+        "EIP7805_FORK_EPOCH": str(net_config.eip7805_fork_epoch),
+        "EIP8198_FORK_VERSION": to_hex(net_config.eip8198_fork_version, 4),
+        "EIP8198_FORK_EPOCH": str(net_config.eip8198_fork_epoch),
         "SLOT_DURATION_MS": str(net_config.slot_duration_ms),
         "SECONDS_PER_SLOT": str(net_config.slot_duration_ms // 1000),
         # Intra-slot timing (basis points of the slot)
@@ -187,13 +191,22 @@ def build_spec_response() -> dict:
         "DOMAIN_PTC_ATTESTER": "0x" + constants.DOMAIN_PTC_ATTESTER.hex(),
         "DOMAIN_PROPOSER_PREFERENCES": "0x" + constants.DOMAIN_PROPOSER_PREFERENCES.hex(),
         "DOMAIN_BUILDER_DEPOSIT": "0x" + constants.DOMAIN_BUILDER_DEPOSIT.hex(),
-        # Heze (EIP-7805)
+        "MIN_TRANSACTION_GAS": str(net_config.min_transaction_gas),
+        # Heze (EIP-8483)
+        "MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD": str(
+            constants.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD
+        ),
+        "MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD": str(
+            constants.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD
+        ),
+        # EIP-7805
         "INCLUSION_LIST_COMMITTEE_SIZE": str(constants.INCLUSION_LIST_COMMITTEE_SIZE),
         "DOMAIN_INCLUSION_LIST_COMMITTEE": "0x" + constants.DOMAIN_INCLUSION_LIST_COMMITTEE.hex(),
         "MAX_REQUEST_INCLUSION_LIST": str(net_config.max_request_inclusion_list),
         "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS": str(net_config.min_slots_for_inclusion_lists_requests),
         "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST": str(net_config.max_transactions_bytes_per_inclusion_list),
-        "SLOT_DURATION_MS_HEZE": str(net_config.slot_duration_ms_heze),
+        # EIP-8198
+        "SLOT_DURATION_MS_EIP8198": str(net_config.slot_duration_ms_eip8198),
         "MIN_BLOB_DATA_RETENTION_MS": str(net_config.min_blob_data_retention_ms),
         # Networking constants
         "MAX_PAYLOAD_SIZE": str(net_config.max_payload_size),

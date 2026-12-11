@@ -9,7 +9,7 @@ from .spec.constants import SYNC_COMMITTEE_SIZE, SYNC_COMMITTEE_SUBNET_COUNT
 from .spec.types import BLSSignature
 from .spec.types.altair import SyncAggregate, SyncCommitteeMessage, SyncCommitteeContribution
 from .spec.types.base import Bitvector
-from .crypto import aggregate_signatures
+from .crypto import bls_aggregate_signatures
 
 logger = logging.getLogger(__name__)
 
@@ -138,10 +138,12 @@ class SyncCommitteePool:
 
             # No overlap - merge the contributions
             try:
-                merged_sig = aggregate_signatures([
+                merged_sig = bls_aggregate_signatures([
                     bytes(existing.contribution.signature),
                     bytes(contribution.signature)
                 ])
+                if merged_sig is None:
+                    return False
 
                 # Create merged bits
                 from .spec.constants import SYNC_COMMITTEE_SIZE, SYNC_COMMITTEE_SUBNET_COUNT
@@ -259,8 +261,7 @@ class SyncCommitteePool:
                 signatures.append(msg_signatures[0])
             elif msg_signatures:
                 try:
-                    aggregated_msg_sig = aggregate_signatures(msg_signatures)
-                    signatures.append(aggregated_msg_sig)
+                    signatures.append(bls_aggregate_signatures(msg_signatures))
                 except Exception as e:
                     logger.warning(f"Failed to aggregate message signatures: {e}")
 
@@ -268,12 +269,13 @@ class SyncCommitteePool:
             return self._empty_sync_aggregate()
 
         try:
-            if len(signatures) == 1:
-                final_signature = signatures[0]
-            else:
-                final_signature = aggregate_signatures(signatures)
+            final_signature = (
+                None if None in signatures else bls_aggregate_signatures(signatures)
+            )
         except Exception as e:
             logger.warning(f"Failed to aggregate sync committee signatures: {e}")
+            return self._empty_sync_aggregate()
+        if final_signature is None:
             return self._empty_sync_aggregate()
 
         total_bits = sum(1 for b in sync_bits if b)

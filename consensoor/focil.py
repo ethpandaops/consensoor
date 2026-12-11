@@ -1,9 +1,9 @@
-"""Heze (EIP-7805, FOCIL) runtime: inclusion list gossip, duties, req/resp.
+"""EIP-7805 (FOCIL) runtime: inclusion list gossip, duties, req/resp.
 
 Glue between the node and the spec helpers in ``spec/inclusion_list.py`` /
 ``spec/fork_choice.py``:
 
-* gossip ``inclusion_list``: validate (heze/p2p-interface.md
+* gossip ``inclusion_list``: validate (_features/eip7805/p2p-interface.md
   ``validate_inclusion_list_gossip``) and record via ``on_inclusion_list``;
 * IL committee duty: ``engine_getInclusionListV1`` -> sign -> publish;
 * proposer / self-builder view: IL transactions for the payload attributes
@@ -106,7 +106,7 @@ class FocilService:
         block's post-state advanced to the lookahead start (spec), falling
         back to the head state. Cached per (dependent root, epoch): advancing
         a pre-fork dependent state across a fork boundary (e.g. the last
-        Fulu block for the first Heze epochs) runs the fork upgrade, which
+        Fulu block for the first EIP-7805 epochs) runs the fork upgrade, which
         is far too slow to repeat for every inclusion list."""
         epoch = slot // SLOTS_PER_EPOCH()
         cache = self.node.__dict__.setdefault("_il_state_cache", {})
@@ -176,7 +176,7 @@ class FocilService:
     # ------------------------------------------------------------------
 
     async def on_gossip(self, data: bytes, from_peer: str) -> None:
-        from .spec.types.heze import SignedInclusionList
+        from .spec.types.eip7805 import SignedInclusionList
 
         now = time.time()
         try:
@@ -199,7 +199,7 @@ class FocilService:
             logger.warning(f"inclusion_list handling failed: {e!r}")
 
     def validate_and_process(self, signed, now: float, local: bool = False) -> None:
-        """heze/p2p-interface.md ``validate_inclusion_list_gossip`` followed by
+        """_features/eip7805/p2p-interface.md ``validate_inclusion_list_gossip`` followed by
         ``on_inclusion_list`` (timeliness from local arrival time)."""
         config = get_config()
         il = signed.message
@@ -272,7 +272,7 @@ class FocilService:
         vc = getattr(node, "validator_client", None)
         if vc is None or not vc.keys or node.state is None or node.head_root is None:
             return
-        if not get_config().is_heze_active(slot // SLOTS_PER_EPOCH()):
+        if not get_config().is_eip7805_active(slot // SLOTS_PER_EPOCH()):
             return
         if not node._is_synced():
             return
@@ -341,7 +341,7 @@ class FocilService:
     def payload_attribute_transactions(self, proposal_slot: int, head_root: bytes) -> list[bytes]:
         """IL transactions for building the payload of ``proposal_slot``
         (validator.md prepare_execution_payload: slot - 1, only_timely=False)."""
-        if proposal_slot == 0 or not get_config().is_heze_active(proposal_slot // SLOTS_PER_EPOCH()):
+        if proposal_slot == 0 or not get_config().is_eip7805_active(proposal_slot // SLOTS_PER_EPOCH()):
             return []
         il_slot = proposal_slot - 1
         dep = self.dependent_root(head_root, il_slot // SLOTS_PER_EPOCH())
@@ -374,7 +374,7 @@ class FocilService:
             block_slot = int(blk.slot)
             parent_root = bytes(blk.parent_root)
         slot = int(block_slot) - 1
-        if slot < 0 or not get_config().is_heze_active(int(block_slot) // SLOTS_PER_EPOCH()):
+        if slot < 0 or not get_config().is_eip7805_active(int(block_slot) // SLOTS_PER_EPOCH()):
             return []
         dep = self.dependent_root(parent_root, slot // SLOTS_PER_EPOCH())
         if dep is None:
@@ -399,7 +399,7 @@ class FocilService:
     # ------------------------------------------------------------------
 
     def serve_by_indices(self, payload: bytes) -> list[tuple[bytes, bytes]]:
-        from .spec.types.heze import InclusionListsByIndicesRequest
+        from .spec.types.eip7805 import InclusionListsByIndicesRequest
 
         try:
             req = InclusionListsByIndicesRequest.decode_bytes(payload)
@@ -408,8 +408,8 @@ class FocilService:
             return []
         slot = int(req.slot)
         current = self.node._wall_slot()
-        heze_start = int(get_config().heze_fork_epoch) * SLOTS_PER_EPOCH()
-        minimum = max(current - int(get_config().min_slots_for_inclusion_lists_requests), heze_start)
+        focil_start = int(get_config().eip7805_fork_epoch) * SLOTS_PER_EPOCH()
+        minimum = max(current - int(get_config().min_slots_for_inclusion_lists_requests), focil_start)
         if slot < minimum or slot > current:
             return []
         dep = bytes(req.dependent_root)

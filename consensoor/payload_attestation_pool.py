@@ -15,7 +15,7 @@ from .spec.types.gloas import (
     PayloadAttestationData,
 )
 from .spec.types.base import Bitvector, BLSSignature
-from .crypto import aggregate_signatures, hash_tree_root
+from .crypto import bls_aggregate_signatures, hash_tree_root
 
 logger = logging.getLogger(__name__)
 
@@ -88,13 +88,13 @@ class PayloadAttestationPool:
             if not sigs:
                 continue
             try:
-                aggregated_sig = (
-                    sigs[0] if len(sigs) == 1 else aggregate_signatures(sigs)
-                )
+                aggregated_sig = bls_aggregate_signatures(sigs)
             except Exception as e:
                 logger.warning(
                     f"PTC aggregate skipped for data_root={data_root.hex()[:16]}: {e}"
                 )
+                continue
+            if aggregated_sig is None:
                 continue
             aggregates.append(
                 PayloadAttestation(

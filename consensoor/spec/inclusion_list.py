@@ -1,6 +1,6 @@
-"""Heze (EIP-7805, FOCIL) inclusion list helpers.
+"""EIP-7805 (FOCIL) inclusion list helpers.
 
-Mirrors specs/heze/{beacon-chain,inclusion-list,validator}.md. The
+Mirrors specs/_features/eip7805/{beacon-chain,inclusion-list,validator}.md. The
 ``InclusionListStore`` is a process-wide singleton (spec
 ``get_inclusion_list_store``); the node prunes it by slot.
 """
@@ -98,7 +98,7 @@ def build_signed_inclusion_list(
 ):
     """spec ``get_signed_inclusion_list`` with the dependent root resolved by
     the caller (it needs the fork-choice store)."""
-    from .types.heze import InclusionList, SignedInclusionList, Transactions
+    from .types.eip7805 import InclusionList, SignedInclusionList, Transactions
 
     inclusion_list = InclusionList(
         slot=slot,

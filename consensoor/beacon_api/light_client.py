@@ -23,6 +23,8 @@ _FAMILY = {
     "fulu": "electra",
     "gloas": "gloas",
     "heze": "gloas",
+    "eip7805": "gloas",
+    "eip8198": "gloas",
 }
 _FAMILY_ORDER = ["altair", "capella", "deneb", "electra", "gloas"]
 
@@ -254,11 +256,11 @@ def create_light_client_update(state, signed_block, attested_state, attested_blo
             attested_state, get_generalized_index(type(attested_state), "next_sync_committee")
         )
     if finalized_block is not None:
-        if int(finalized_block.message.slot) != 0:
+        if bytes(attested_state.finalized_checkpoint.root) != b"\x00" * 32:
             update.finalized_header = block_to_light_client_header(finalized_block, fork)
             assert hash_tree_root(update.finalized_header.beacon) == bytes(attested_state.finalized_checkpoint.root)
         else:
-            assert bytes(attested_state.finalized_checkpoint.root) == b"\x00" * 32
+            assert int(finalized_block.message.slot) == 0
         update.finality_branch = compute_merkle_proof(
             attested_state, get_generalized_index(type(attested_state), "finalized_checkpoint", "root")
         )

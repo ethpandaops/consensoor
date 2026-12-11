@@ -33,7 +33,7 @@ from .spec.constants import (
 )
 from .spec.types.base import Root
 from .spec.types.fulu import Cell, DataColumnsByRootIdentifier
-from .spec.types.gloas import DataColumnSidecar, SignedExecutionPayloadEnvelope
+from .spec.types.gloas import DataColumnSidecar
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +68,15 @@ def get_validators_custody_requirement(state, validator_indices: Iterable[int]) 
     """``get_validators_custody_requirement`` from fulu/validator.md: the number
     of custody groups a node with these validators attached must custody —
     one per BALANCE_PER_ADDITIONAL_CUSTODY_GROUP of attached effective
-    balance, clamped to [VALIDATOR_CUSTODY_REQUIREMENT, NUMBER_OF_CUSTODY_GROUPS]."""
+    balance, clamped to [VALIDATOR_CUSTODY_REQUIREMENT, NUMBER_OF_CUSTODY_GROUPS].
+    An index not yet in the registry contributes no balance (specs #5918)."""
     validators = state.validators
-    total_node_balance = sum(int(validators[int(i)].effective_balance) for i in validator_indices)
+    validator_count = len(validators)
+    total_node_balance = sum(
+        int(validators[int(i)].effective_balance)
+        for i in validator_indices
+        if int(i) < validator_count
+    )
     count = total_node_balance // BALANCE_PER_ADDITIONAL_CUSTODY_GROUP()
     return min(max(count, VALIDATOR_CUSTODY_REQUIREMENT()), NUMBER_OF_CUSTODY_GROUPS())
 

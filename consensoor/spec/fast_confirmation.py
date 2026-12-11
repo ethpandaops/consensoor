@@ -1,5 +1,5 @@
 """Fast Confirmation Rule (FCR) — port of ``specs/phase0/fast-confirmation.md``
-(consensus-specs v1.7.0-beta.4) on top of :mod:`consensoor.spec.fork_choice`.
+(consensus-specs v1.7.0-beta.6) on top of :mod:`consensoor.spec.fork_choice`.
 
 ``on_fast_confirmation`` is meant to run once per slot (after ``on_tick`` for
 that slot); ``get_safe_execution_block_hash`` gives the execution block hash
@@ -36,13 +36,13 @@ from .state_transition.helpers.accessors import (
     get_active_validator_indices,
     get_current_epoch,
     get_total_active_balance,
+    get_total_balance,
 )
 from .state_transition.helpers.beacon_committee import get_beacon_committee, get_committee_count_per_slot
 from .state_transition.helpers.misc import compute_epoch_at_slot, compute_start_slot_at_epoch
 from .state_transition.helpers.predicates import is_active_validator
 from .state_transition.transition import process_slots
 
-COMMITTEE_WEIGHT_ESTIMATION_ADJUSTMENT_FACTOR = 5
 
 
 def CONFIRMATION_BYZANTINE_THRESHOLD() -> int:
@@ -145,9 +145,9 @@ def get_current_balance_source(fcr_store: FastConfirmationStore):
 # ---------------------------------------------------------------- LMD-GHOST helpers
 
 
-def get_node_support_between_slots(store: Store, balance_source, node: ForkChoiceNode, start_slot: int, end_slot: int) -> int:
-    """Support for ``node`` (root + payload status) by validators assigned to
-    slots [start_slot, end_slot] (specs #5672: node, not block root)."""
+def get_node_support_between_slots(store: Store, balance_source, nodes: Set[ForkChoiceNode], start_slot: int, end_slot: int) -> int:
+    """Support for any of ``nodes`` (root + payload status) by validators
+    assigned to slots [start_slot, end_slot]."""
     participants: Set[int] = set()
     for slot in range(start_slot, end_slot + 1):
         participants.update(get_slot_committee(store, slot))
@@ -161,7 +161,7 @@ def get_node_support_between_slots(store: Store, balance_source, node: ForkChoic
         if (
             msg is not None
             and i not in store.equivocating_indices
-            and get_supported_node(store, msg) == node
+            and get_supported_node(store, msg) in nodes
         ):
             total += int(v.effective_balance)
     return total
@@ -173,29 +173,20 @@ def is_full_validator_set_covered(start_slot: int, end_slot: int) -> bool:
     return start_full_epoch < end_full_epoch
 
 
-def adjust_committee_weight_estimate_to_ensure_safety(estimate: int) -> int:
-    ceil = (estimate + 999) // 1000
-    return ceil * (1000 + COMMITTEE_WEIGHT_ESTIMATION_ADJUSTMENT_FACTOR)
-
-
-def estimate_committee_weight_between_slots(total_active_balance: int, start_slot: int, end_slot: int) -> int:
+def compute_committee_weight_between_slots(store: Store, balance_source, start_slot: int, end_slot: int) -> int:
+    """Total weight of the committees of slots [start_slot, end_slot] (specs #5670)."""
     if start_slot > end_slot:
         return 0
     if is_full_validator_set_covered(start_slot, end_slot):
-        return total_active_balance
-    spe = SLOTS_PER_EPOCH()
-    start_epoch = compute_epoch_at_slot(start_slot)
-    end_epoch = compute_epoch_at_slot(end_slot)
-    committee_weight = total_active_balance // spe
-    if start_epoch == end_epoch:
-        return committee_weight * (end_slot - start_slot + 1)
-    num_slots_in_end_epoch = compute_slots_since_epoch_start(end_slot) + 1
-    remaining_slots_in_end_epoch = spe - num_slots_in_end_epoch
-    num_slots_in_start_epoch = spe - compute_slots_since_epoch_start(start_slot)
-    start_epoch_weight = committee_weight * num_slots_in_start_epoch
-    end_epoch_weight = committee_weight * num_slots_in_end_epoch
-    start_epoch_weight_pro_rated = start_epoch_weight // spe * remaining_slots_in_end_epoch
-    return adjust_committee_weight_estimate_to_ensure_safety(start_epoch_weight_pro_rated + end_epoch_weight)
+        return get_total_active_balance(balance_source)
+    participants: Set[int] = set()
+    for slot in range(start_slot, end_slot + 1):
+        participants.update(get_slot_committee(store, slot))
+    current_epoch = get_current_epoch(balance_source)
+    return get_total_balance(
+        balance_source,
+        {i for i in participants if is_active_validator(balance_source.validators[i], current_epoch)},
+    )
 
 
 def get_equivocation_score(store: Store, balance_source, start_slot: int, end_slot: int) -> int:
@@ -211,8 +202,7 @@ def get_equivocation_score(store: Store, balance_source, start_slot: int, end_sl
 
 
 def compute_adversarial_weight(store: Store, balance_source, start_slot: int, end_slot: int) -> int:
-    total_active_balance = get_total_active_balance(balance_source)
-    maximum_weight = estimate_committee_weight_between_slots(total_active_balance, start_slot, end_slot)
+    maximum_weight = compute_committee_weight_between_slots(store, balance_source, start_slot, end_slot)
     max_adversarial_weight = maximum_weight // 100 * CONFIRMATION_BYZANTINE_THRESHOLD()
     equivocation_score = get_equivocation_score(store, balance_source, start_slot, end_slot)
     if max_adversarial_weight > equivocation_score:
@@ -234,11 +224,16 @@ def compute_empty_slot_support_discount(store: Store, balance_source, block_root
     parent_block = store.blocks[bytes(block.parent_root)]
     if int(parent_block.slot) + 1 == int(block.slot):
         return 0
-    # Discount votes for the parent *node* (with the payload status this
-    # block builds on) from the committees of the empty slots (specs #5672)
+    # [Modified in Gloas:EIP7732] direct support for the parent node (full or
+    # empty) counts together with support for the parent's pending node (specs #5789)
     parent_node = get_ancestor(store, get_node_for_root(block_root), int(parent_block.slot))
+    parent_pending_node = get_node_for_root(bytes(block.parent_root))
     parent_support_in_empty_slots = get_node_support_between_slots(
-        store, balance_source, parent_node, int(parent_block.slot) + 1, int(block.slot) - 1
+        store,
+        balance_source,
+        {parent_pending_node, parent_node},
+        int(parent_block.slot) + 1,
+        int(block.slot) - 1,
     )
     adversarial_weight = compute_adversarial_weight(
         store, balance_source, int(parent_block.slot) + 1, int(block.slot) - 1
@@ -256,16 +251,14 @@ def compute_safety_threshold(store: Store, block_root: bytes, balance_source) ->
     current_slot = get_current_slot(store)
     block = store.blocks[block_root]
     parent_block = store.blocks[bytes(block.parent_root)]
-    total_active_balance = get_total_active_balance(balance_source)
     proposer_score = compute_proposer_score(balance_source)
-    maximum_support = estimate_committee_weight_between_slots(
-        total_active_balance, int(parent_block.slot) + 1, current_slot - 1
+    maximum_support = compute_committee_weight_between_slots(
+        store, balance_source, int(parent_block.slot) + 1, current_slot - 1
     )
     support_discount = get_support_discount(store, balance_source, block_root)
     adversarial_weight = get_adversarial_weight(store, balance_source, block_root)
-    if support_discount < maximum_support + proposer_score + 2 * adversarial_weight:
-        return (maximum_support + proposer_score + 2 * adversarial_weight - support_discount) // 2
-    return 0
+    assert support_discount <= maximum_support
+    return (maximum_support + proposer_score + 2 * adversarial_weight - support_discount) // 2
 
 
 def is_one_confirmed(store: Store, balance_source, block_root: bytes) -> bool:
@@ -321,8 +314,8 @@ def compute_honest_ffg_support_for_current_target(store: Store) -> int:
     balance_source = get_pulled_up_head_state(store)
     total_active_balance = get_total_active_balance(balance_source)
     ffg_support_for_checkpoint = get_current_target_score(store)
-    ffg_weight_till_now = estimate_committee_weight_between_slots(
-        total_active_balance, compute_start_slot_at_epoch(current_epoch), current_slot - 1
+    ffg_weight_till_now = compute_committee_weight_between_slots(
+        store, balance_source, compute_start_slot_at_epoch(current_epoch), current_slot - 1
     )
     remaining_ffg_weight = total_active_balance - ffg_weight_till_now
     remaining_honest_ffg_weight = remaining_ffg_weight // 100 * (100 - CONFIRMATION_BYZANTINE_THRESHOLD())

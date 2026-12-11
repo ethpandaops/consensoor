@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from ....constants import (
     FAR_FUTURE_EPOCH,
-    MIN_VALIDATOR_WITHDRAWABILITY_DELAY,
     MIN_ACTIVATION_BALANCE,
     SHARD_COMMITTEE_PERIOD,
     PENDING_CONSOLIDATIONS_LIMIT,
@@ -25,7 +24,7 @@ from ...helpers.accessors import (
 )
 from ...helpers.mutators import (
     switch_to_compounding_validator,
-    compute_consolidation_epoch_and_update_churn,
+    initiate_validator_consolidation,
 )
 
 if TYPE_CHECKING:
@@ -44,8 +43,6 @@ def process_consolidation_request(
         state: Beacon state (modified in place)
         consolidation_request: Consolidation request from execution layer
     """
-    from ....types.electra import PendingConsolidation
-
     # Check if this is a valid switch-to-compounding request
     if is_valid_switch_to_compounding_request(state, consolidation_request):
         validator_pubkeys = [bytes(v.pubkey) for v in state.validators]
@@ -114,13 +111,4 @@ def process_consolidation_request(
     if get_pending_balance_to_withdraw(state, source_index) > 0:
         return
 
-    # Initiate source validator exit and append pending consolidation
-    source_validator.exit_epoch = compute_consolidation_epoch_and_update_churn(
-        state, int(source_validator.effective_balance)
-    )
-    source_validator.withdrawable_epoch = (
-        int(source_validator.exit_epoch) + MIN_VALIDATOR_WITHDRAWABILITY_DELAY
-    )
-    state.pending_consolidations.append(
-        PendingConsolidation(source_index=source_index, target_index=target_index)
-    )
+    initiate_validator_consolidation(state, source_index, target_index)

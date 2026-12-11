@@ -295,6 +295,71 @@ def upgrade_to_fulu(pre: ElectraBeaconState, fork_version: bytes, epoch: int) ->
     return post
 
 
+def is_pending_validator(pending_deposits, pubkey: bytes) -> bool:
+    """Check if a pending deposit with a valid signature is queued for ``pubkey``."""
+    from .block.operations.deposit import is_valid_deposit_signature
+
+    for pending_deposit in pending_deposits:
+        if bytes(pending_deposit.pubkey) != pubkey:
+            continue
+        if is_valid_deposit_signature(
+            bytes(pending_deposit.pubkey),
+            bytes(pending_deposit.withdrawal_credentials),
+            int(pending_deposit.amount),
+            bytes(pending_deposit.signature),
+        ):
+            return True
+    return False
+
+
+def onboard_builders_from_pending_deposits(state: GloasBeaconState) -> None:
+    """Apply pending deposits with builder credentials, onboarding builders at the fork.
+
+    Deposits with other credentials stay queued, even if a builder uses the
+    same public key (specs #5736).
+    """
+    from ..constants import PAYLOAD_BUILDER_VERSION
+    from .block.operations.builder_request import add_builder_to_registry
+    from .block.operations.deposit import is_valid_deposit_signature
+    from .helpers.predicates import is_builder_withdrawal_credential
+
+    validator_pubkeys = {bytes(v.pubkey) for v in state.validators.readonly_iter()}
+    builder_indices: dict[bytes, int] = {}
+
+    pending_deposits = []
+    for deposit in state.pending_deposits:
+        credentials = bytes(deposit.withdrawal_credentials)
+        if not is_builder_withdrawal_credential(credentials):
+            pending_deposits.append(deposit)
+            continue
+
+        pubkey = bytes(deposit.pubkey)
+        if pubkey not in builder_indices:
+            if not is_valid_deposit_signature(
+                pubkey, credentials, int(deposit.amount), bytes(deposit.signature)
+            ):
+                # Preserve validator top-ups when no builder can receive them.
+                if pubkey in validator_pubkeys or is_pending_validator(pending_deposits, pubkey):
+                    pending_deposits.append(deposit)
+                continue
+            add_builder_to_registry(
+                state,
+                pubkey,
+                PAYLOAD_BUILDER_VERSION,
+                credentials[12:],
+                int(deposit.amount),
+                int(deposit.slot),
+            )
+            builder_indices = {
+                bytes(b.pubkey): i for i, b in enumerate(state.builders.readonly_iter())
+            }
+        else:
+            builder = state.builders[builder_indices[pubkey]]
+            builder.balance = int(builder.balance) + int(deposit.amount)
+
+    state.pending_deposits = pending_deposits
+
+
 def upgrade_to_gloas(pre: FuluBeaconState, fork_version: bytes, epoch: int) -> GloasBeaconState:
     """Upgrade a Fulu state to Gloas.
 
@@ -445,6 +510,14 @@ def upgrade_to_gloas(pre: FuluBeaconState, fork_version: bytes, epoch: int) -> G
         f"upgrade_to_gloas: GloasBeaconState ctor took "
         f"{(_time.monotonic() - _t_ctor) * 1000:.0f}ms"
     )
+
+    # [New in Gloas:EIP7732] (specs #5808) unset the fork slot's payload
+    # availability, as process_slot would have under Gloas rules. The upgrade
+    # runs before process_slots advances onto the fork slot.
+    fork_slot = max(int(pre.slot), compute_start_slot_at_epoch(epoch))
+    post.execution_payload_availability[fork_slot % slots_per_hist] = False
+
+    onboard_builders_from_pending_deposits(post)
     logger.info(
         f"Upgraded state to Gloas at epoch {epoch} (total "
         f"{(_time.monotonic() - _t0) * 1000:.0f}ms)"
@@ -452,24 +525,50 @@ def upgrade_to_gloas(pre: FuluBeaconState, fork_version: bytes, epoch: int) -> G
     return post
 
 
-def upgrade_to_heze(pre: GloasBeaconState, fork_version: bytes, epoch: int):
-    """Upgrade a Gloas state to Heze (EIP-7805).
+def _carry_over(pre, post_type, fork_version: bytes, epoch: int, **overrides):
+    """Build ``post_type`` from ``pre``: shared fields carry over, ``fork`` advances."""
+    pre_fields = pre.fields()
+    fields = {
+        name: getattr(pre, name) for name in post_type.fields().keys() if name in pre_fields
+    }
+    fields["fork"] = Fork(
+        previous_version=Version(bytes(pre.fork.current_version)),
+        current_version=Version(fork_version),
+        epoch=Epoch(epoch),
+    )
+    fields.update(overrides)
+    return post_type(**fields)
 
-    ``latest_execution_payload_bid`` gains empty ``inclusion_list_bits`` and
-    the EIP-8015 eth1/deposit fields are dropped; every other field carries
-    over unchanged.
+
+def upgrade_to_heze(pre: GloasBeaconState, fork_version: bytes, epoch: int):
+    """Upgrade a Gloas state to Heze.
+
+    The EIP-8015 eth1/deposit fields are dropped and the EIP-8483 PQ
+    registries start empty. ``latest_execution_payload_bid`` is copied
+    unchanged: its ``execution_requests_root`` may still commit to the Gloas
+    ``ExecutionRequests`` type, which ``process_parent_execution_payload``
+    accounts for.
     """
-    from ..types.heze import (
-        BeaconState as HezeBeaconState,
-        ExecutionPayloadBid as HezeExecutionPayloadBid,
+    from ..types.heze import BeaconState as HezeBeaconState
+
+    post = _carry_over(pre, HezeBeaconState, fork_version, epoch)
+    logger.debug(f"Upgraded state to Heze at epoch {epoch}")
+    return post
+
+
+def upgrade_to_eip7805(pre, fork_version: bytes, epoch: int):
+    """Upgrade a Heze state to EIP-7805 (FOCIL).
+
+    ``latest_execution_payload_bid`` gains empty ``inclusion_list_bits``.
+    """
+    from ..types.eip7805 import (
+        BeaconState as Eip7805BeaconState,
+        ExecutionPayloadBid as Eip7805ExecutionPayloadBid,
         InclusionListBits,
     )
 
-    # [New in Heze:EIP8015] the old deposit mechanism must be disabled
-    assert int(pre.eth1_deposit_index) == int(pre.deposit_requests_start_index)
-
     pre_bid = pre.latest_execution_payload_bid
-    bid = HezeExecutionPayloadBid(
+    bid = Eip7805ExecutionPayloadBid(
         parent_block_hash=pre_bid.parent_block_hash,
         parent_block_root=pre_bid.parent_block_root,
         block_hash=pre_bid.block_hash,
@@ -484,15 +583,17 @@ def upgrade_to_heze(pre: GloasBeaconState, fork_version: bytes, epoch: int):
         execution_requests_root=pre_bid.execution_requests_root,
         inclusion_list_bits=InclusionListBits(),
     )
-    fields = {name: getattr(pre, name) for name in HezeBeaconState.fields().keys()}
-    fields["fork"] = Fork(
-        previous_version=Version(bytes(pre.fork.current_version)),
-        current_version=Version(fork_version),
-        epoch=Epoch(epoch),
+    post = _carry_over(
+        pre, Eip7805BeaconState, fork_version, epoch, latest_execution_payload_bid=bid
     )
-    fields["latest_execution_payload_bid"] = bid
-    post = HezeBeaconState(**fields)
-    logger.debug(f"Upgraded state to Heze at epoch {epoch}")
+    logger.debug(f"Upgraded state to EIP-7805 at epoch {epoch}")
+    return post
+
+
+def upgrade_to_eip8198(pre, fork_version: bytes, epoch: int):
+    """Upgrade a Heze (or EIP-7805) state to EIP-8198 (quick slots): only ``fork`` changes."""
+    post = _carry_over(pre, type(pre), fork_version, epoch)
+    logger.debug(f"Upgraded state to EIP-8198 at epoch {epoch}")
     return post
 
 
@@ -571,7 +672,8 @@ def maybe_upgrade_state(state: "BeaconState", target_epoch: int) -> "BeaconState
         Upgraded state if a fork occurs, otherwise the original state
     """
     config = get_config()
-    # Several forks may share an activation epoch; apply each in schedule order.
+    # Several forks may share an activation epoch at genesis; apply each in
+    # schedule order.
     for fork_epoch, fork_version, fork_name in config.get_fork_schedule():
         if fork_epoch != target_epoch:
             continue
@@ -591,6 +693,10 @@ def _upgrade_one(state, fork_name: str, fork_version: bytes, target_epoch: int):
         f"(version {fork_version.hex()})"
     )
 
+    if fork_name in ("eip7805", "eip8198") and isinstance(state, GloasBeaconState):
+        # HEZE_FORK_EPOCH not scheduled before a feature fork: take the Heze step first
+        state = upgrade_to_heze(state, get_config().heze_fork_version, target_epoch)
+
     if fork_name == "capella" and isinstance(state, BellatrixBeaconState):
         return upgrade_to_capella(state, fork_version, target_epoch)
     elif fork_name == "deneb" and isinstance(state, CapellaBeaconState):
@@ -603,6 +709,10 @@ def _upgrade_one(state, fork_name: str, fork_version: bytes, target_epoch: int):
         return upgrade_to_gloas(state, fork_version, target_epoch)
     elif fork_name == "heze" and isinstance(state, GloasBeaconState):
         return upgrade_to_heze(state, fork_version, target_epoch)
+    elif fork_name == "eip7805" and hasattr(state, "validator_pq_registrations"):
+        return upgrade_to_eip7805(state, fork_version, target_epoch)
+    elif fork_name == "eip8198" and hasattr(state, "validator_pq_registrations"):
+        return upgrade_to_eip8198(state, fork_version, target_epoch)
     else:
         logger.warning(
             f"No upgrade function for {fork_name} from state type {type(state).__name__}. "

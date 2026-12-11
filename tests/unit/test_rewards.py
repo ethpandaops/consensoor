@@ -45,8 +45,8 @@ def test_attestation_rewards_match_epoch_processing(minimal):
     )
 
     meta = json.loads((FIX / "meta.json").read_text())
-    minimal.slot_duration_ms_heze = meta["slot_duration_ms_heze"]
-    minimal.heze_fork_epoch = meta["heze_fork_epoch"]
+    minimal.slot_duration_ms_eip8198 = meta["slot_duration_ms_eip8198"]
+    minimal.eip8198_fork_epoch = meta["eip8198_fork_epoch"]
     cases = [c for c in meta["cases"] if c["kind"] == "rewards"]
     assert cases
     for case in cases:

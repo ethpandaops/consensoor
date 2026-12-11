@@ -42,11 +42,14 @@ CL_TO_EL_FORK = {
     "fulu": "osaka",
     "gloas": "amsterdam",
     "heze": "bogota",
+    "eip7805": "bogota",
 }
 
-# Engine API forks at or after Bogota (FOCIL: newPayloadV6 / fcuV5 carry
-# inclusion list transactions).
-_BOGOTA_CL_FORKS = ("heze",)
+# CL forks whose engine methods carry inclusion list transactions
+# (newPayloadV6 / fcuV5).
+_FOCIL_CL_FORKS = ("eip7805",)
+# CL forks using the Amsterdam engine method shapes (newPayloadV5 / fcuV4).
+_AMSTERDAM_SHAPED_CL_FORKS = ("gloas", "heze")
 
 
 def get_fork_for_timestamp(timestamp: int) -> str:
@@ -54,7 +57,9 @@ def get_fork_for_timestamp(timestamp: int) -> str:
     from ..spec.network_config import get_config
     config = get_config()
 
-    if timestamp >= _epoch_to_timestamp(getattr(config, 'heze_fork_epoch', 2**64 - 1), config):
+    if timestamp >= _epoch_to_timestamp(config.eip7805_fork_epoch, config):
+        return "eip7805"
+    if timestamp >= _epoch_to_timestamp(config.heze_activation_epoch, config):
         return "heze"
     if hasattr(config, 'gloas_fork_epoch') and timestamp >= _epoch_to_timestamp(config.gloas_fork_epoch, config):
         return "gloas"
@@ -272,7 +277,9 @@ class EngineAPIClient:
                 return False
             return timestamp >= epoch_start_time(epoch)
 
-        if is_fork_active('heze_fork_epoch'):
+        if is_fork_active('eip7805_fork_epoch'):
+            return "eip7805"
+        if is_fork_active('heze_fork_epoch') or is_fork_active('eip8198_fork_epoch'):
             return "heze"
         if is_fork_active('gloas_fork_epoch'):
             return "gloas"
@@ -448,7 +455,7 @@ class EngineAPIClient:
         execution_requests,
         inclusion_list_transactions,
     ) -> PayloadStatus:
-        """JSON-RPC engine_newPayloadV6 (Bogota / Heze, EIP-7805)."""
+        """JSON-RPC engine_newPayloadV6 (Bogota, EIP-7805)."""
         params = [
             payload_dict,
             ["0x" + h.hex() for h in versioned_hashes],
@@ -474,10 +481,10 @@ class EngineAPIClient:
     ) -> PayloadStatus:
         """Send a new payload from a raw dict (GLOAS self-build pass-through).
 
-        From Bogota on this is engine_newPayloadV6 with the IL transactions.
+        With EIP-7805 this is engine_newPayloadV6 with the IL transactions.
         """
         timestamp = self._hex_int(payload_dict.get("timestamp", "0x0"))
-        if timestamp and self._get_fork_for_timestamp(timestamp) in _BOGOTA_CL_FORKS:
+        if timestamp and self._get_fork_for_timestamp(timestamp) in _FOCIL_CL_FORKS:
             return await self.new_payload_v6(
                 payload_dict, versioned_hashes, parent_beacon_block_root,
                 execution_requests, inclusion_list_transactions,
@@ -562,7 +569,7 @@ class EngineAPIClient:
         if timestamp is None:
             timestamp = int(time.time())
 
-        if self._get_fork_for_timestamp(timestamp) in _BOGOTA_CL_FORKS:
+        if self._get_fork_for_timestamp(timestamp) in _FOCIL_CL_FORKS:
             return await self.new_payload_v6(
                 self._payload_to_dict(execution_payload),
                 versioned_hashes or [],
@@ -582,7 +589,7 @@ class EngineAPIClient:
 
         fork = self._get_fork_for_timestamp(timestamp)
         logger.debug(f"new_payload (JSON-RPC): timestamp={timestamp}, fork={fork}")
-        if fork == "gloas":
+        if fork in _AMSTERDAM_SHAPED_CL_FORKS:
             return await self.new_payload_v5(execution_payload, versioned_hashes or [], parent_beacon_block_root or b"\x00" * 32, execution_requests or [])
         elif fork in ("fulu", "electra"):
             return await self.new_payload_v4(execution_payload, versioned_hashes or [], parent_beacon_block_root or b"\x00" * 32, execution_requests or [])
@@ -656,7 +663,7 @@ class EngineAPIClient:
         payload_attributes: Optional[dict] = None,
         custody_columns: Optional[bytes] = None,
     ) -> ForkchoiceUpdateResponse:
-        """JSON-RPC engine_forkchoiceUpdatedV5 (Bogota / Heze, EIP-7805).
+        """JSON-RPC engine_forkchoiceUpdatedV5 (Bogota, EIP-7805).
 
         PayloadAttributesV5 = V4 + ``inclusionListTransactions`` (always
         present, possibly empty).
@@ -724,7 +731,7 @@ class EngineAPIClient:
         if timestamp is None:
             timestamp = int(time.time())
 
-        if self._get_fork_for_timestamp(timestamp) in _BOGOTA_CL_FORKS:
+        if self._get_fork_for_timestamp(timestamp) in _FOCIL_CL_FORKS:
             return await self.forkchoice_updated_v5(
                 forkchoice_state, payload_attributes, custody_columns=custody_columns
             )
@@ -741,7 +748,7 @@ class EngineAPIClient:
 
         fork = self._get_fork_for_timestamp(timestamp)
         logger.debug(f"forkchoice_updated (JSON-RPC): timestamp={timestamp}, fork={fork}")
-        if fork == "gloas":
+        if fork in _AMSTERDAM_SHAPED_CL_FORKS:
             return await self.forkchoice_updated_v4(
                 forkchoice_state, payload_attributes, custody_columns=custody_columns
             )
@@ -807,7 +814,7 @@ class EngineAPIClient:
 
         fork = self._get_fork_for_timestamp(timestamp)
         logger.info(f"get_payload (JSON-RPC): fork={fork}, payload_id={payload_id.hex()}")
-        if fork in ("gloas",) + _BOGOTA_CL_FORKS:
+        if fork in _AMSTERDAM_SHAPED_CL_FORKS + _FOCIL_CL_FORKS:
             return await self.get_payload_v6(payload_id)
         elif fork == "fulu":
             return await self.get_payload_v5(payload_id)

@@ -120,14 +120,7 @@ def settle_builder_payment(state: "BeaconState", payment_index: int) -> None:
 
 def apply_parent_execution_payload(state: "BeaconState", requests) -> None:
     """Apply the parent block's execution payload (Gloas EIP-7732)."""
-    from ....constants import (
-        SLOTS_PER_EPOCH,
-        SLOTS_PER_HISTORICAL_ROOT,
-        MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD,
-        MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD,
-        MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
-        MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD,
-    )
+    from ....constants import SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT
     from ....types.gloas import BuilderPendingWithdrawal
     from .deposit_request import process_deposit_request
     from .withdrawal_request import process_withdrawal_request
@@ -138,13 +131,6 @@ def apply_parent_execution_payload(state: "BeaconState", requests) -> None:
     # [Modified in Gloas] parent slot from the header, not the bid (specs #5554)
     parent_slot = int(state.latest_block_header.slot)
     parent_epoch = compute_epoch_at_slot(parent_slot)
-
-    # [Modified in alpha.13] MAX_DEPOSIT_REQUESTS_PER_PAYLOAD removed in Gloas (specs #5436)
-    assert len(requests.withdrawals) <= MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD
-    assert len(requests.consolidations) <= MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD
-    # [New in Gloas:EIP8282]
-    assert len(requests.builder_deposits) <= MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD
-    assert len(requests.builder_exits) <= MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD
 
     # [Modified in Gloas] (specs #5695)
     current_epoch = get_current_epoch(state)
@@ -175,6 +161,16 @@ def apply_parent_execution_payload(state: "BeaconState", requests) -> None:
         process_builder_deposit_request(state, op)
     for op in requests.builder_exits:
         process_builder_exit_request(state, op)
+    # [New in Heze:EIP8483]
+    if hasattr(requests, "validator_pq_registrations"):
+        from .pq_registration import (
+            process_builder_pq_registration_request,
+            process_validator_pq_registration_request,
+        )
+        for op in requests.validator_pq_registrations:
+            process_validator_pq_registration_request(state, op)
+        for op in requests.builder_pq_registrations:
+            process_builder_pq_registration_request(state, op)
 
     state.execution_payload_availability[parent_slot % SLOTS_PER_HISTORICAL_ROOT()] = True
     state.latest_block_hash = parent_bid.block_hash
@@ -189,8 +185,8 @@ def process_parent_execution_payload(state: "BeaconState", block) -> None:
     apply the parent execution_requests.
     """
     from .....crypto import hash_tree_root
-    # Gloas ExecutionRequests (adds EIP-8282 builder request fields)
-    from ....types.gloas import ExecutionRequests
+    from ....network_config import get_config
+    from ....types.gloas import ExecutionRequests as GloasExecutionRequests
 
     bid = block.body.signed_execution_payload_bid.message
     parent_bid = state.latest_execution_payload_bid
@@ -198,11 +194,31 @@ def process_parent_execution_payload(state: "BeaconState", block) -> None:
 
     if bytes(bid.parent_block_hash) != bytes(parent_bid.block_hash):
         # Parent was EMPTY - no execution requests expected
-        assert requests == ExecutionRequests(), "Parent execution requests must be empty"
+        assert requests == type(requests)(), "Parent execution requests must be empty"
         return
 
+    if (
+        hasattr(requests, "validator_pq_registrations")
+        and compute_epoch_at_slot(int(parent_bid.slot)) < get_config().heze_activation_epoch
+    ):
+        # [New in Heze:EIP8483] parent was FULL before the fork: its bid commits
+        # to the Gloas ExecutionRequests type
+        assert len(requests.validator_pq_registrations) == 0
+        assert len(requests.builder_pq_registrations) == 0
+        requests_root = hash_tree_root(
+            GloasExecutionRequests(
+                deposits=requests.deposits,
+                withdrawals=requests.withdrawals,
+                consolidations=requests.consolidations,
+                builder_deposits=requests.builder_deposits,
+                builder_exits=requests.builder_exits,
+            )
+        )
+    else:
+        requests_root = hash_tree_root(requests)
+
     # Parent was FULL - verify the bid commitment and apply the payload
-    assert hash_tree_root(requests) == bytes(parent_bid.execution_requests_root), (
+    assert requests_root == bytes(parent_bid.execution_requests_root), (
         "execution_requests_root mismatch"
     )
     # apply_parent_execution_payload also marks the parent payload available

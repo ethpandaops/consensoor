@@ -21,7 +21,6 @@ from ..spec.types import (
     Bitvector,
 )
 from ..spec.types.gloas import (
-    BeaconBlock as GloasBeaconBlock,
     BeaconBlockBody as GloasBeaconBlockBody,
     SignedBeaconBlock as SignedGloasBeaconBlock,
     ExecutionPayloadBid,
@@ -106,6 +105,12 @@ class BlockBuilder:
             return self._graffiti
         return self.node.config.graffiti_bytes
 
+    def _type(self, name: str):
+        """Gloas-family container ``name`` as defined at the proposal epoch."""
+        from ..spec.types.forks import type_at_epoch
+
+        return type_at_epoch(name, self._epoch)
+
     def _get_fork_for_slot(self, slot: int) -> str:
         """Determine which fork is active for a given slot."""
         config = get_config()
@@ -154,10 +159,12 @@ class BlockBuilder:
             return None
 
         fork = self._get_fork_for_slot(slot)
-        # Heze blocks are Gloas-shaped; only the bid (and so the
-        # body/block containers) change type.
-        self._heze = get_config().is_heze_active(slot // SLOTS_PER_EPOCH())
-        logger.debug(f"Building block for fork: {fork} (heze={self._heze})")
+        # Heze and its feature forks keep the Gloas block shape but redefine
+        # some containers; resolve them by the proposal epoch.
+        self._epoch = slot // SLOTS_PER_EPOCH()
+        logger.debug(
+            f"Building block for fork: {fork} (containers: {get_config().ssz_fork_at_epoch(self._epoch)})"
+        )
 
         logger.info(
             f"Building block for slot={slot}: state_slot={state.slot}, "
@@ -282,15 +289,13 @@ class BlockBuilder:
             )
             # Self-build uses G2 point-at-infinity signature (no actual signing needed)
             g2_point_at_infinity = b"\xc0" + b"\x00" * 95
-            signed_bid_cls = SignedExecutionPayloadBid
-            if self._heze:
-                from ..spec.types.heze import SignedExecutionPayloadBid as signed_bid_cls
-            signed_execution_payload_bid = signed_bid_cls(
+            signed_execution_payload_bid = self._type("SignedExecutionPayloadBid")(
                 message=execution_payload_bid,
                 signature=BLSSignature(g2_point_at_infinity),
             )
             body = self._build_gloas_block_body(
-                temp_state, randao_reveal, signed_execution_payload_bid, attestations
+                temp_state, randao_reveal, signed_execution_payload_bid, attestations,
+                parent_root=bytes(parent_root),
             )
             logger.info(
                 f"Built GLOAS block body with self-build bid: "
@@ -384,16 +389,7 @@ class BlockBuilder:
                 body=body,
             )
         elif fork == "gloas":
-            if getattr(self, "_heze", False):
-                from ..spec.types.heze import BeaconBlock as HezeBeaconBlock
-                return HezeBeaconBlock(
-                    slot=Slot(slot),
-                    proposer_index=ValidatorIndex(proposer_index),
-                    parent_root=Root(parent_root),
-                    state_root=Root(state_root),
-                    body=body,
-                )
-            return GloasBeaconBlock(
+            return self._type("BeaconBlock")(
                 slot=Slot(slot),
                 proposer_index=ValidatorIndex(proposer_index),
                 parent_root=Root(parent_root),
@@ -427,10 +423,7 @@ class BlockBuilder:
                 signature=BLSSignature(signature),
             )
         elif fork == "gloas":
-            if getattr(self, "_heze", False):
-                from ..spec.types.heze import SignedBeaconBlock as SignedHezeBeaconBlock
-                return SignedHezeBeaconBlock(message=block, signature=BLSSignature(signature))
-            return SignedGloasBeaconBlock(
+            return self._type("SignedBeaconBlock")(
                 message=block,
                 signature=BLSSignature(signature),
             )
@@ -640,7 +633,7 @@ class BlockBuilder:
 
     @staticmethod
     def _decode_execution_requests_hex(
-        execution_requests: list | None, gloas: bool = False
+        execution_requests: list | None, gloas: bool = False, requests_cls=None
     ) -> ExecutionRequests:
         """Turn the EL's EIP-7685 hex-string list into an SSZ ExecutionRequests.
 
@@ -650,12 +643,15 @@ class BlockBuilder:
             type 0x02 → ConsolidationRequest (116 bytes each)
             type 0x03 → BuilderDepositRequest (184 bytes each, Gloas EIP-8282)
             type 0x04 → BuilderExitRequest (68 bytes each, Gloas EIP-8282)
+            type 0x05 → ValidatorPQRegistrationRequest (140 bytes each, Heze EIP-8483)
+            type 0x06 → BuilderPQRegistrationRequest (104 bytes each, Heze EIP-8483)
         Multiple records of the same type are packed into a single entry.
 
         With ``gloas=True`` the Gloas ExecutionRequests (with EIP-8282
         builder request fields) is returned; hash_tree_root differs from
         the Electra type, so callers MUST pass the flag matching the fork
-        they are building for.
+        they are building for. ``requests_cls`` selects the Gloas-family
+        container (Heze adds the EIP-8483 request lists).
         """
         from ..spec.types.electra import (
             DepositRequest,
@@ -674,6 +670,8 @@ class BlockBuilder:
         consolidations: list = []
         builder_deposits: list = []
         builder_exits: list = []
+        validator_pq_registrations: list = []
+        builder_pq_registrations: list = []
 
         decoders = {
             0x00: (DEPOSIT_SIZE, DepositRequest, deposits),
@@ -685,6 +683,23 @@ class BlockBuilder:
 
             decoders[0x03] = (BUILDER_DEPOSIT_SIZE, BuilderDepositRequest, builder_deposits)
             decoders[0x04] = (BUILDER_EXIT_SIZE, BuilderExitRequest, builder_exits)
+        has_pq = requests_cls is not None and "validator_pq_registrations" in requests_cls.fields()
+        if has_pq:
+            from ..spec.types.heze import (
+                BuilderPQRegistrationRequest,
+                ValidatorPQRegistrationRequest,
+            )
+
+            decoders[0x05] = (
+                ValidatorPQRegistrationRequest.type_byte_length(),
+                ValidatorPQRegistrationRequest,
+                validator_pq_registrations,
+            )
+            decoders[0x06] = (
+                BuilderPQRegistrationRequest.type_byte_length(),
+                BuilderPQRegistrationRequest,
+                builder_pq_registrations,
+            )
 
         for entry in execution_requests or []:
             if not isinstance(entry, str):
@@ -710,12 +725,21 @@ class BlockBuilder:
         if gloas:
             from ..spec.types.gloas import ExecutionRequests as GloasExecutionRequests
 
-            return GloasExecutionRequests(
+            pq_fields = (
+                {
+                    "validator_pq_registrations": validator_pq_registrations,
+                    "builder_pq_registrations": builder_pq_registrations,
+                }
+                if has_pq
+                else {}
+            )
+            return (requests_cls or GloasExecutionRequests)(
                 deposits=deposits,
                 withdrawals=withdrawals,
                 consolidations=consolidations,
                 builder_deposits=builder_deposits,
                 builder_exits=builder_exits,
+                **pq_fields,
             )
 
         return ExecutionRequests(
@@ -864,16 +888,18 @@ class BlockBuilder:
         # entry like 0x00<dep1_192><dep2_192> must produce two DepositRequests.
         # The previous one-record-per-type decode silently dropped extras
         # and produced a wrong bid root for any block with >1 deposit.
-        exec_requests_obj = self._decode_execution_requests_hex(execution_requests, gloas=True)
+        exec_requests_obj = self._decode_execution_requests_hex(
+            execution_requests, gloas=True, requests_cls=self._type("ExecutionRequests")
+        )
         execution_requests_root = hash_tree_root(exec_requests_obj)
 
-        bid_cls = ExecutionPayloadBid
+        bid_cls = self._type("ExecutionPayloadBid")
         extra = {}
-        if getattr(self, "_heze", False):
-            # [New in Heze:EIP7805] commit to every valid, non-equivocating
+        if "inclusion_list_bits" in bid_cls.fields():
+            # [New in EIP7805] commit to every valid, non-equivocating
             # inclusion list we have seen for slot - 1 (only_timely=False),
             # matching the IL transactions handed to the EL for this payload.
-            from ..spec.types.heze import ExecutionPayloadBid as bid_cls, InclusionListBits
+            from ..spec.types.eip7805 import InclusionListBits
             bits = [False] * len(InclusionListBits())
             hook = getattr(self.node, "inclusion_list_bits_for_bid", None)
             if hook is not None:
@@ -912,6 +938,7 @@ class BlockBuilder:
         randao_reveal: BLSSignature,
         signed_execution_payload_bid: SignedExecutionPayloadBid,
         attestations=None,
+        parent_root: bytes | None = None,
     ) -> GloasBeaconBlockBody:
         """Build a GLOAS (ePBS) block body.
 
@@ -968,9 +995,7 @@ class BlockBuilder:
 
         gloas_attestations = [upgrade_attestation_to_gloas(a) for a in (attestations or [])]
 
-        body_cls = GloasBeaconBlockBody
-        if getattr(self, "_heze", False):
-            from ..spec.types.heze import BeaconBlockBody as body_cls
+        body_cls = self._type("BeaconBlockBody")
         # [Modified in Heze:EIP8015] eth1_data and deposits removed
         legacy_fields = (
             {"eth1_data": state.eth1_data, "deposits": []}
@@ -992,4 +1017,29 @@ class BlockBuilder:
             bls_to_execution_changes=operations["bls_to_execution_changes"],
             signed_execution_payload_bid=signed_execution_payload_bid,
             payload_attestations=payload_attestations,
+            parent_execution_requests=self._parent_execution_requests(
+                state, signed_execution_payload_bid.message, parent_root, body_cls
+            ),
+        )
+
+    def _parent_execution_requests(self, state, bid, parent_root: bytes | None, body_cls):
+        """The parent payload's execution requests when building on a full parent.
+
+        The requests are re-typed to the proposal fork's container: the first
+        block after a fork still carries its pre-fork parent's requests.
+        """
+        requests_cls = body_cls.fields()["parent_execution_requests"]
+        if parent_root is None or bytes(bid.parent_block_hash) != bytes(
+            state.latest_execution_payload_bid.block_hash
+        ):
+            return requests_cls()
+        signed_envelope = self.node.store.get_payload(parent_root)
+        if signed_envelope is None:
+            return requests_cls()
+        parent_requests = signed_envelope.message.execution_requests
+        return requests_cls(
+            **{
+                name: list(getattr(parent_requests, name))
+                for name in parent_requests.fields().keys()
+            }
         )

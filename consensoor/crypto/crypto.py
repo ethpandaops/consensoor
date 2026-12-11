@@ -136,6 +136,21 @@ def aggregate_signatures(signatures: Sequence[bytes]) -> bytes:
         return _py_ecc_bls.Aggregate(list(signatures))
 
 
+G2_POINT_AT_INFINITY = b"\xc0" + b"\x00" * 95
+
+
+def bls_aggregate_signatures(signatures: Sequence[bytes]) -> bytes | None:
+    """Aggregate signatures, returning None for the point at infinity.
+
+    ``FastAggregateVerify`` rejects an aggregate at infinity; valid signatures
+    on a shared message add up to it when their signers' public keys do.
+    """
+    signature = bytes(aggregate_signatures(signatures))
+    if signature == G2_POINT_AT_INFINITY:
+        return None
+    return signature
+
+
 def verify_aggregate(pubkeys: Sequence[bytes], messages: Sequence[bytes], signature: bytes) -> bool:
     if not _VERIFICATION_ENABLED:
         return True

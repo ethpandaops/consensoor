@@ -105,6 +105,8 @@ class Store:
         logger.info(f"Fork detection: type={type_name}, module={module_name}")
 
         # Check module name for fork-specific modules
+        if "eip7805" in module_name.lower():
+            return "eip7805"
         if "heze" in module_name.lower():
             return "heze"
         if "gloas" in module_name.lower():
@@ -170,6 +172,7 @@ class Store:
         from ..spec.types.fulu import FuluBeaconState
         from ..spec.types.gloas import BeaconState as GloasBeaconState
         from ..spec.types.heze import BeaconState as HezeBeaconState
+        from ..spec.types.eip7805 import BeaconState as Eip7805BeaconState
         from ..spec.types.electra import ElectraBeaconState
         from ..spec.types.deneb import DenebBeaconState
         from ..spec.types.capella import CapellaBeaconState
@@ -181,6 +184,7 @@ class Store:
             "fulu": FuluBeaconState,
             "gloas": GloasBeaconState,
             "heze": HezeBeaconState,
+            "eip7805": Eip7805BeaconState,
             "electra": ElectraBeaconState,
             "deneb": DenebBeaconState,
             "capella": CapellaBeaconState,
@@ -193,6 +197,7 @@ class Store:
         """Get all signed beacon block types for deserialization."""
         from ..spec.types.gloas import SignedBeaconBlock as GloasSignedBeaconBlock
         from ..spec.types.heze import SignedBeaconBlock as HezeSignedBeaconBlock
+        from ..spec.types.eip7805 import SignedBeaconBlock as Eip7805SignedBeaconBlock
         from ..spec.types.electra import SignedElectraBeaconBlock
         from ..spec.types.deneb import SignedDenebBeaconBlock
         from ..spec.types.capella import SignedCapellaBeaconBlock
@@ -204,6 +209,7 @@ class Store:
             "fulu": SignedElectraBeaconBlock,
             "gloas": GloasSignedBeaconBlock,
             "heze": HezeSignedBeaconBlock,
+            "eip7805": Eip7805SignedBeaconBlock,
             "electra": SignedElectraBeaconBlock,
             "deneb": SignedDenebBeaconBlock,
             "capella": SignedCapellaBeaconBlock,
@@ -379,8 +385,8 @@ class Store:
         try:
             data = self._db.get(PREFIX_PAYLOAD + root)
             if data:
-                from ..spec.types.gloas import SignedExecutionPayloadEnvelope
-                envelope = SignedExecutionPayloadEnvelope.decode_bytes(data)
+                from ..spec.types.forks import decode_any
+                envelope = decode_any("SignedExecutionPayloadEnvelope", data)
                 self._payload_cache[root] = envelope
                 return envelope
         except Exception as e:

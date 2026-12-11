@@ -10,6 +10,9 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
+# Fork names whose blocks and states are Gloas-shaped (ePBS).
+GLOAS_FORKS = ("gloas", "heze", "eip7805", "eip8198")
+
 UPSTREAM_MAINNET_CONFIG_URL = (
     "https://raw.githubusercontent.com/ethereum/consensus-specs/master/configs/mainnet.yaml"
 )
@@ -29,8 +32,8 @@ class NetworkConfig:
     # entries; optional and introduces no validity rules.
     gas_limit_schedule: list = field(default_factory=list)
     slot_duration_ms: int = 12000
-    # [New in Heze:EIP8198]
-    slot_duration_ms_heze: int = 10000
+    # [New in EIP8198]
+    slot_duration_ms_eip8198: int = 10000
     seconds_per_eth1_block: int = 14
 
     # Intra-slot timing (basis points = hundredths of a percent)
@@ -49,8 +52,8 @@ class NetworkConfig:
     payload_due_bps: int = 5000  # 50% of slot
     payload_attestation_due_bps: int = 7500  # 75% of slot
 
-    # Heze (EIP-7805) timing
-    inclusion_list_due_bps: int = 6667  # ~67% of slot
+    # EIP-7805 timing
+    inclusion_list_due_bps: int = 7500  # 75% of slot
     min_validator_withdrawability_delay: int = 256
     shard_committee_period: int = 256
     eth1_follow_distance: int = 2048
@@ -78,6 +81,10 @@ class NetworkConfig:
     gloas_fork_epoch: int = 2**64 - 1
     heze_fork_version: bytes = field(default_factory=lambda: bytes.fromhex("08000000"))
     heze_fork_epoch: int = 2**64 - 1
+    eip7805_fork_version: bytes = field(default_factory=lambda: bytes.fromhex("e7805000"))
+    eip7805_fork_epoch: int = 2**64 - 1
+    eip8198_fork_version: bytes = field(default_factory=lambda: bytes.fromhex("e8198000"))
+    eip8198_fork_epoch: int = 2**64 - 1
 
     terminal_total_difficulty: int = 2**256 - 1
     terminal_block_hash: bytes = field(default_factory=lambda: b"\x00" * 32)
@@ -145,13 +152,14 @@ class NetworkConfig:
 
     # Gloas networking
     max_request_payloads: int = 128
+    min_transaction_gas: int = 4096
 
-    # Heze (EIP-7805) networking
+    # EIP-7805 networking
     max_request_inclusion_list: int = 16
     min_slots_for_inclusion_lists_requests: int = 1
     max_transactions_bytes_per_inclusion_list: int = 8192
 
-    # Heze (EIP-8198) networking: data column retention in wall-clock ms
+    # EIP-8198 networking: data column retention in wall-clock ms
     # (2**12 epochs * 32 slots * 12s on mainnet)
     min_blob_data_retention_ms: int = 1572864000
 
@@ -187,7 +195,7 @@ class NetworkConfig:
         config.config_name = "minimal"
         config.preset_base = "minimal"
         config.slot_duration_ms = 6000
-        config.slot_duration_ms_heze = 5000
+        config.slot_duration_ms_eip8198 = 5000
         config.min_genesis_active_validator_count = 64
         config.genesis_delay = 300
         config.min_validator_withdrawability_delay = 256
@@ -203,6 +211,8 @@ class NetworkConfig:
         config.fulu_fork_version = bytes.fromhex("06000001")
         config.gloas_fork_version = bytes.fromhex("07000001")
         config.heze_fork_version = bytes.fromhex("08000001")
+        config.eip7805_fork_version = bytes.fromhex("e7805001")
+        config.eip8198_fork_version = bytes.fromhex("e8198001")
         config.min_blob_data_retention_ms = 196608000
         # Timing values (same as mainnet by default, loaded from config)
         config.attestation_due_bps = 3333
@@ -242,6 +252,8 @@ class NetworkConfig:
             "fulu_fork_version",
             "gloas_fork_version",
             "heze_fork_version",
+            "eip7805_fork_version",
+            "eip8198_fork_version",
         }
         for key, value in data.items():
             attr_name = key.lower()
@@ -264,12 +276,14 @@ class NetworkConfig:
             f"Config loaded: fulu_fork_epoch={config.fulu_fork_epoch}, "
             f"gloas_fork_epoch={config.gloas_fork_epoch}, "
             f"heze_fork_epoch={config.heze_fork_epoch}, "
+            f"eip7805_fork_epoch={config.eip7805_fork_epoch}, "
+            f"eip8198_fork_epoch={config.eip8198_fork_epoch}, "
             f"slot_durations={config.get_slot_durations()}"
         )
         return config
 
     # ------------------------------------------------------------------
-    # Heze (EIP-8198): fork-specific slot durations
+    # EIP-8198: fork-specific slot durations
     # ------------------------------------------------------------------
 
     def _validate_slot_durations(self) -> None:
@@ -286,7 +300,7 @@ class NetworkConfig:
             (fork_epoch, int(duration_ms))
             for fork_epoch, duration_ms in [
                 (0, self.slot_duration_ms),
-                (self.heze_fork_epoch, self.slot_duration_ms_heze),
+                (self.eip8198_fork_epoch, self.slot_duration_ms_eip8198),
             ]
             if fork_epoch != far_future
         ]
@@ -352,10 +366,10 @@ class NetworkConfig:
 
     def get_slot_component_duration_ms(self, basis_points: int, slot: int) -> int:
         """Intra-slot deadline offset for ``slot`` at the active fork's slot duration."""
-        return basis_points * self.get_slot_duration_ms_at_slot(slot) // 10000
+        return (basis_points * self.get_slot_duration_ms_at_slot(slot) + 5000) // 10000
 
     def compute_blob_data_retention_start_epoch(self, epoch: int) -> int:
-        """Heze (EIP-8198) ``compute_blob_data_retention_start_epoch``."""
+        """EIP-8198 ``compute_blob_data_retention_start_epoch``."""
         from .constants import SLOTS_PER_EPOCH
         spe = SLOTS_PER_EPOCH()
         window_ms = int(self.min_blob_data_retention_ms)
@@ -366,7 +380,7 @@ class NetworkConfig:
 
     def get_data_column_retention_start_epoch(self, epoch: int) -> int:
         """First epoch of the data column sidecar retention window at ``epoch``."""
-        if self.is_heze_active(epoch):
+        if self.is_eip8198_active(epoch):
             return self.compute_blob_data_retention_start_epoch(epoch)
         return max(epoch - int(self.min_epochs_for_data_column_sidecars_requests), 0)
 
@@ -385,23 +399,11 @@ class NetworkConfig:
 
     def get_fork_version(self, epoch: int) -> bytes:
         """Get the fork version active at the given epoch."""
-        if epoch >= self.heze_fork_epoch:
-            return self.heze_fork_version
-        if epoch >= self.gloas_fork_epoch:
-            return self.gloas_fork_version
-        if epoch >= self.fulu_fork_epoch:
-            return self.fulu_fork_version
-        if epoch >= self.electra_fork_epoch:
-            return self.electra_fork_version
-        if epoch >= self.deneb_fork_epoch:
-            return self.deneb_fork_version
-        if epoch >= self.capella_fork_epoch:
-            return self.capella_fork_version
-        if epoch >= self.bellatrix_fork_epoch:
-            return self.bellatrix_fork_version
-        if epoch >= self.altair_fork_epoch:
-            return self.altair_fork_version
-        return self.genesis_fork_version
+        version = self.genesis_fork_version
+        for fork_epoch, fork_version, _ in self.get_fork_schedule():
+            if epoch >= fork_epoch:
+                version = fork_version
+        return version
 
     def get_fork_schedule(self) -> list[tuple[int, bytes, str]]:
         """Get all forks in chronological order.
@@ -420,6 +422,8 @@ class NetworkConfig:
             (self.fulu_fork_epoch, self.fulu_fork_version, "fulu"),
             (self.gloas_fork_epoch, self.gloas_fork_version, "gloas"),
             (self.heze_fork_epoch, self.heze_fork_version, "heze"),
+            (self.eip7805_fork_epoch, self.eip7805_fork_version, "eip7805"),
+            (self.eip8198_fork_epoch, self.eip8198_fork_version, "eip8198"),
         ]
         scheduled = [(e, v, n) for e, v, n in forks if e < FAR_FUTURE_EPOCH]
         return sorted(scheduled, key=lambda x: x[0])
@@ -440,37 +444,45 @@ class NetworkConfig:
         """Check if Gloas (ePBS) fork is active at the given epoch."""
         return epoch >= self.gloas_fork_epoch
 
+    @property
+    def heze_activation_epoch(self) -> int:
+        """Epoch at which Heze rules start: a feature fork built on Heze brings them along."""
+        return min(self.heze_fork_epoch, self.eip7805_fork_epoch, self.eip8198_fork_epoch)
+
     def is_heze_active(self, epoch: int) -> bool:
-        """Check if Heze (FOCIL, quick slots) is active at the given epoch."""
-        return epoch >= self.heze_fork_epoch
+        """Check if Heze, or a feature fork built on it, is active at the given epoch."""
+        return epoch >= self.heze_activation_epoch
+
+    def is_eip7805_active(self, epoch: int) -> bool:
+        """Check if EIP-7805 (FOCIL) is active at the given epoch."""
+        return epoch >= self.eip7805_fork_epoch
+
+    def is_eip8198_active(self, epoch: int) -> bool:
+        """Check if EIP-8198 (quick slots) is active at the given epoch."""
+        return epoch >= self.eip8198_fork_epoch
 
     def fork_name_at_epoch(self, epoch: int) -> str:
-        """Return the spec fork name active at the given epoch.
+        """Return the name of the most recently activated fork at ``epoch``."""
+        name = "phase0"
+        for fork_epoch, _, fork_name in self.get_fork_schedule():
+            if epoch >= fork_epoch:
+                name = fork_name
+        return name
 
-        Walks the config-declared fork schedule (genesis/altair/.../gloas)
-        and returns the name of the most recent fork whose activation
-        epoch is <= `epoch`. Use this anywhere we need to know which fork
-        we're on without inspecting block/state structure — the structure
-        check only tells us how SSZ was decoded, not what the spec
-        thinks the active fork is.
+    def ssz_fork_at_epoch(self, epoch: int) -> str:
+        """Return the fork whose containers are in use at ``epoch``.
+
+        EIP-8198 changes no container, so it resolves to the fork below it.
         """
-        if epoch >= self.heze_fork_epoch:
+        if self.is_eip7805_active(epoch):
+            return "eip7805"
+        if self.is_heze_active(epoch):
             return "heze"
-        if epoch >= self.gloas_fork_epoch:
-            return "gloas"
-        if epoch >= self.fulu_fork_epoch:
-            return "fulu"
-        if epoch >= self.electra_fork_epoch:
-            return "electra"
-        if epoch >= self.deneb_fork_epoch:
-            return "deneb"
-        if epoch >= self.capella_fork_epoch:
-            return "capella"
-        if epoch >= self.bellatrix_fork_epoch:
-            return "bellatrix"
-        if epoch >= self.altair_fork_epoch:
-            return "altair"
-        return "phase0"
+        name = "phase0"
+        for fork_epoch, _, fork_name in self.get_fork_schedule():
+            if epoch >= fork_epoch and not fork_name.startswith("eip"):
+                name = fork_name
+        return name
 
     def fork_name_at_slot(self, slot: int) -> str:
         """Return the spec fork name active at the given slot."""
@@ -518,7 +530,7 @@ class NetworkConfig:
         return self._slot_duration_s(epoch) * (self.payload_due_bps / 10000.0)
 
     def get_inclusion_list_due_offset(self, epoch: int) -> float:
-        """Heze: inclusion list due offset in seconds into the slot."""
+        """EIP-7805: inclusion list due offset in seconds into the slot."""
         return self._slot_duration_s(epoch) * (self.inclusion_list_due_bps / 10000.0)
 
 

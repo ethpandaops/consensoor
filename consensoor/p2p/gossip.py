@@ -234,7 +234,7 @@ class BeaconGossip:
         await self._host.publish(topic, message_ssz)
 
     def subscribe_inclusion_lists(self, handler: MessageHandler) -> None:
-        """Subscribe to SignedInclusionList gossip (Heze/FOCIL, EIP-7805)."""
+        """Subscribe to SignedInclusionList gossip (EIP-7805, FOCIL)."""
         self._handlers[INCLUSION_LIST_TOPIC] = handler
 
     async def publish_inclusion_list(self, message_ssz: bytes) -> None:

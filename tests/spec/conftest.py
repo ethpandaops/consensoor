@@ -42,6 +42,8 @@ def pytest_configure(config):
         "consensoor.spec.types.fulu",
         "consensoor.spec.types.gloas",
         "consensoor.spec.types.heze",
+        "consensoor.spec.types.eip7805",
+        "consensoor.spec.types.forks",
         "consensoor.spec.types.base",
     ]
     for mod in type_modules:
@@ -96,6 +98,7 @@ def clear_caches():
 
 
 _FORK_ORDER = ["phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"]
+_FEATURE_FORKS = ("eip7805", "eip8198")
 
 
 @pytest.fixture(autouse=True)
@@ -116,25 +119,23 @@ def fork_epochs_for_case(request):
                 case_path = next((x for x in v if isinstance(x, Path)), None)
                 break
     fork = case.split("/", 1)[0] if case else None
-    if fork not in ("gloas", "heze"):
+    if fork not in ("gloas", "heze") + _FEATURE_FORKS:
         yield
         return
     from consensoor.spec.network_config import get_config
     config = get_config()
     far = 2**64 - 1
     saved = {}
-    idx = _FORK_ORDER.index(fork)
+    idx = _FORK_ORDER.index("heze" if fork in _FEATURE_FORKS else fork)
     for i, name in enumerate(_FORK_ORDER[1:], start=1):
         attr = f"{name}_fork_epoch"
         if not hasattr(config, attr):
             continue
         saved[attr] = getattr(config, attr)
         setattr(config, attr, 0 if i <= idx else far)
-    # pyspec leaves HEZE_FORK_EPOCH unscheduled for state tests, which keeps the
-    # slot duration schedule inert; transition cases schedule it at their fork epoch.
-    if fork == "heze" and "/transition/" not in case:
-        saved["slot_duration_ms_heze"] = config.slot_duration_ms_heze
-        config.slot_duration_ms_heze = config.slot_duration_ms
+    for feature in _FEATURE_FORKS:
+        saved[f"{feature}_fork_epoch"] = getattr(config, f"{feature}_fork_epoch")
+        setattr(config, f"{feature}_fork_epoch", 0 if fork == feature else far)
     # A case may carry its own config.yaml (e.g. GLOAS_FORK_EPOCH: 1).
     if case_path is not None and (case_path / "config.yaml").exists():
         import yaml

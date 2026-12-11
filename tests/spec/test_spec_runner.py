@@ -48,6 +48,24 @@ def _heze():
     return heze
 
 
+# Heze and the feature forks built on it (not published upstream; generate
+# them with `make test reftests=true fork=<fork>` in consensus-specs).
+HEZE_FORKS = ("heze", "eip7805", "eip8198")
+GLOAS_FORKS = ("gloas",) + HEZE_FORKS
+SUPPORTED_FORKS = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", *GLOAS_FORKS}
+
+
+def _family_type(fork: str, name: str) -> Optional[Type]:
+    """Container ``name`` for a Heze-family fork, or None if no module defines it."""
+    from consensoor.spec.types import eip7805, gloas, heze
+
+    modules = (eip7805, heze, gloas) if fork == "eip7805" else (heze, gloas)
+    for module in modules:
+        if name in module.__all__:
+            return getattr(module, name)
+    return None
+
+
 def get_state_type_for_fork(fork: str) -> Type:
     """Get the BeaconState type for a given fork."""
     from consensoor.spec import types
@@ -61,7 +79,7 @@ def get_state_type_for_fork(fork: str) -> Type:
         "electra": types.ElectraBeaconState,
         "fulu": types.FuluBeaconState,
         "gloas": types.BeaconState,
-        "heze": _heze().BeaconState,
+        **{fork: _family_type(fork, "BeaconState") for fork in HEZE_FORKS},
     }
     return state_types.get(fork)
 
@@ -79,7 +97,7 @@ def get_block_type_for_fork(fork: str) -> Type:
         "electra": types.SignedElectraBeaconBlock,
         "fulu": types.SignedElectraBeaconBlock,
         "gloas": types.SignedBeaconBlock,
-        "heze": _heze().SignedBeaconBlock,
+        **{fork: _family_type(fork, "SignedBeaconBlock") for fork in HEZE_FORKS},
     }
     return block_types.get(fork)
 
@@ -98,7 +116,7 @@ def get_execution_payload_type_for_fork(fork: str) -> Type:
         "electra": ExecutionPayload,
         "fulu": ExecutionPayload,
         "gloas": GloasExecutionPayload,
-        "heze": GloasExecutionPayload,
+        **{fork: GloasExecutionPayload for fork in HEZE_FORKS},
     }
     return payload_types.get(fork)
 
@@ -116,7 +134,7 @@ def get_unsigned_block_type_for_fork(fork: str) -> Type:
         "electra": types.ElectraBeaconBlock,
         "fulu": types.ElectraBeaconBlock,
         "gloas": types.BeaconBlock,
-        "heze": _heze().BeaconBlock,
+        **{fork: _family_type(fork, "BeaconBlock") for fork in HEZE_FORKS},
     }
     return block_types.get(fork)
 
@@ -134,7 +152,7 @@ def get_block_body_type_for_fork(fork: str) -> Type:
         "electra": types.ElectraBeaconBlockBody,
         "fulu": types.ElectraBeaconBlockBody,
         "gloas": types.BeaconBlockBody,
-        "heze": _heze().BeaconBlockBody,
+        **{fork: _family_type(fork, "BeaconBlockBody") for fork in HEZE_FORKS},
     }
     return body_types.get(fork)
 
@@ -143,11 +161,14 @@ def get_ssz_type_by_name(fork: str, type_name: str) -> Optional[Type]:
     """Get SSZ type class by name for a given fork."""
     from consensoor.spec import types
 
-    # Heze only redefines the bid and the containers embedding it; everything
+    # Heze redefines the containers touched by EIP-8015 / EIP-8483; everything
     # else resolves exactly like Gloas.
-    if fork == "heze":
-        if hasattr(_heze(), type_name):
-            return getattr(_heze(), type_name)
+    if fork in HEZE_FORKS:
+        from consensoor.spec.types import eip7805 as eip7805_mod
+        modules = (eip7805_mod, _heze()) if fork == "eip7805" else (_heze(),)
+        for module in modules:
+            if type_name in module.__all__:
+                return getattr(module, type_name)
         fork = "gloas"
 
     fork_prefix_map = {
@@ -241,6 +262,14 @@ def get_ssz_type_by_name(fork: str, type_name: str) -> Optional[Type]:
         from consensoor.spec.types.gloas import DataColumnSidecar as GloasDataColumnSidecar
         return GloasDataColumnSidecar
 
+    # [Modified in Gloas:EIP7688] named progressive list types with a LIMIT
+    if fork == "gloas":
+        from consensoor.spec.types import gloas as gloas_mod
+        from consensoor.spec.types.base import ProgressiveBitlist, ProgressiveList
+        named = getattr(gloas_mod, type_name, None)
+        if isinstance(named, type) and issubclass(named, (ProgressiveList, ProgressiveBitlist)):
+            return named
+
     # Gloas-specific overrides for types that exist in multiple forks.
     # [Modified in Gloas:EIP7688] Attestation/IndexedAttestation/
     # AttesterSlashing/ExecutionRequests and the aggregate wrappers get
@@ -283,7 +312,7 @@ def get_operation_type_for_test(fork: str, op_name: str) -> Optional[Type]:
 
     pre_electra_forks = {"phase0", "altair", "bellatrix", "capella", "deneb"}
 
-    if fork in ("gloas", "heze"):
+    if fork in GLOAS_FORKS:
         # [Modified in Gloas:EIP7688] progressive attestation types
         from consensoor.spec.types import gloas as gloas_mod
         attestation_type = gloas_mod.Attestation
@@ -316,8 +345,10 @@ def get_operation_type_for_test(fork: str, op_name: str) -> Optional[Type]:
         "builder_deposit_request": types.BuilderDepositRequest if hasattr(types, "BuilderDepositRequest") else None,
         "builder_exit_request": types.BuilderExitRequest if hasattr(types, "BuilderExitRequest") else None,
     }
-    if fork == "heze":
-        op_type_map["execution_payload_bid"] = _heze().SignedExecutionPayloadBid
+    if fork in HEZE_FORKS:
+        op_type_map["execution_payload_bid"] = _family_type(fork, "SignedExecutionPayloadBid")
+        op_type_map["validator_pq_registration_request"] = _heze().ValidatorPQRegistrationRequest
+        op_type_map["builder_pq_registration_request"] = _heze().BuilderPQRegistrationRequest
     return op_type_map.get(op_name)
 
 
@@ -341,6 +372,10 @@ def get_operation_processor(op_name: str) -> Optional[Callable]:
         process_builder_deposit_request,
         process_builder_exit_request,
     )
+    from consensoor.spec.state_transition.block.operations.pq_registration import (
+        process_builder_pq_registration_request,
+        process_validator_pq_registration_request,
+    )
     from consensoor.spec.state_transition.block import (
         process_block_header,
         process_sync_aggregate,
@@ -349,6 +384,8 @@ def get_operation_processor(op_name: str) -> Optional[Callable]:
     )
 
     processors = {
+        "validator_pq_registration_request": process_validator_pq_registration_request,
+        "builder_pq_registration_request": process_builder_pq_registration_request,
         "attestation": process_attestation,
         "attester_slashing": process_attester_slashing,
         "proposer_slashing": process_proposer_slashing,
@@ -423,7 +460,7 @@ def get_epoch_processor(function_name: str) -> Optional[Callable]:
 
 def discover_ssz_static_tests(spec_tests_dir: Path):
     """Discover all ssz_static test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -447,7 +484,7 @@ def discover_ssz_static_tests(spec_tests_dir: Path):
 
 def discover_operations_tests(spec_tests_dir: Path):
     """Discover all operations test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -478,7 +515,7 @@ def discover_operations_tests(spec_tests_dir: Path):
 
 def discover_epoch_processing_tests(spec_tests_dir: Path):
     """Discover all epoch_processing test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -509,7 +546,7 @@ def discover_epoch_processing_tests(spec_tests_dir: Path):
 
 def discover_sanity_blocks_tests(spec_tests_dir: Path):
     """Discover all sanity/blocks test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -533,7 +570,7 @@ def discover_sanity_blocks_tests(spec_tests_dir: Path):
 
 def discover_sanity_slots_tests(spec_tests_dir: Path):
     """Discover all sanity/slots test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -557,7 +594,7 @@ def discover_sanity_slots_tests(spec_tests_dir: Path):
 
 def discover_finality_tests(spec_tests_dir: Path):
     """Discover all finality test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -581,7 +618,7 @@ def discover_finality_tests(spec_tests_dir: Path):
 
 def discover_rewards_tests(spec_tests_dir: Path):
     """Discover all rewards test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -612,7 +649,7 @@ def discover_rewards_tests(spec_tests_dir: Path):
 
 def discover_shuffling_tests(spec_tests_dir: Path):
     """Discover all shuffling test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -674,7 +711,7 @@ def discover_fork_choice_compliance_tests(spec_tests_dir: Path):
 
 def discover_random_tests(spec_tests_dir: Path):
     """Discover all random test cases."""
-    supported_forks = {"phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"}
+    supported_forks = SUPPORTED_FORKS
     test_cases = []
     for fork_dir in sorted(spec_tests_dir.iterdir()):
         if not fork_dir.is_dir():
@@ -701,17 +738,20 @@ def _schedule_forks_through(fork: str) -> None:
     from consensoor.spec.network_config import get_config
     order = ["altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze"]
     config = get_config()
+    through = "heze" if fork in HEZE_FORKS else fork
     for i, name in enumerate(order):
-        setattr(config, f"{name}_fork_epoch", 0 if i <= order.index(fork) else 2**64 - 1)
+        setattr(config, f"{name}_fork_epoch", 0 if i <= order.index(through) else 2**64 - 1)
+    for feature in ("eip7805", "eip8198"):
+        setattr(config, f"{feature}_fork_epoch", 0 if fork == feature else 2**64 - 1)
 
 
-PREVIOUS_FORK = {"heze": "gloas", "gloas": "fulu"}
+PREVIOUS_FORK = {"gloas": "fulu", "heze": "gloas", "eip7805": "heze", "eip8198": "heze"}
 
 
 def discover_fork_tests(spec_tests_dir: Path):
     """Discover <fork>/fork/fork/pyspec_tests cases (upgrade_to_<fork>)."""
     test_cases = []
-    for fork in ("heze",):
+    for fork in GLOAS_FORKS:
         base = spec_tests_dir / fork / "fork" / "fork" / "pyspec_tests"
         if not base.exists():
             continue
@@ -724,7 +764,7 @@ def discover_fork_tests(spec_tests_dir: Path):
 def discover_transition_tests(spec_tests_dir: Path):
     """Discover <fork>/transition/core/pyspec_tests cases."""
     test_cases = []
-    for fork in ("heze",):
+    for fork in GLOAS_FORKS:
         base = spec_tests_dir / fork / "transition" / "core" / "pyspec_tests"
         if not base.exists():
             continue
@@ -777,14 +817,21 @@ class TestFork:
     def test_fork(self, fork_case, preset):
         case_id, fork, case_path = fork_case
         from consensoor.spec.network_config import get_config
-        from consensoor.spec.state_transition.fork_upgrade import upgrade_to_heze
+        from consensoor.spec.state_transition.fork_upgrade import (
+            upgrade_to_eip7805, upgrade_to_eip8198, upgrade_to_gloas, upgrade_to_heze,
+        )
 
         pre_type = get_state_type_for_fork(PREVIOUS_FORK[fork])
         post_type = get_state_type_for_fork(fork)
         pre = load_ssz_snappy(case_path / "pre.ssz_snappy", pre_type)
         epoch = int(pre.slot) // _slots_per_epoch()
         version = getattr(get_config(), _fork_version_attr(fork))
-        upgrade = {"heze": upgrade_to_heze}[fork]
+        upgrade = {
+            "gloas": upgrade_to_gloas,
+            "heze": upgrade_to_heze,
+            "eip7805": upgrade_to_eip7805,
+            "eip8198": upgrade_to_eip8198,
+        }[fork]
         post = upgrade(pre, version, epoch)
         expected = load_ssz_snappy(case_path / "post.ssz_snappy", post_type)
         assert post.hash_tree_root() == expected.hash_tree_root(), f"post-state mismatch for {case_id}"
@@ -816,11 +863,20 @@ class TestTransition:
         setattr(config, attr, fork_epoch)
         try:
             state = load_ssz_snappy(case_path / "pre.ssz_snappy", get_state_type_for_fork(prev))
-            for i in range(blocks_count):
-                is_pre = fork_block is not None and i <= int(fork_block)
-                block_type = get_block_type_for_fork(prev if is_pre else fork)
-                block = load_ssz_snappy(case_path / f"blocks_{i}.ssz_snappy", block_type)
-                state = state_transition(state, block, validate_result=(bls_setting != 2))
+
+            def run_blocks(state):
+                for i in range(blocks_count):
+                    is_pre = fork_block is not None and i <= int(fork_block)
+                    block_type = get_block_type_for_fork(prev if is_pre else fork)
+                    block = load_ssz_snappy(case_path / f"blocks_{i}.ssz_snappy", block_type)
+                    state = state_transition(state, block, validate_result=(bls_setting != 2))
+                return state
+
+            if not (case_path / "post.ssz_snappy").exists():
+                with pytest.raises(Exception):
+                    run_blocks(state)
+                return
+            state = run_blocks(state)
             expected = load_ssz_snappy(case_path / "post.ssz_snappy", get_state_type_for_fork(fork))
             assert state.hash_tree_root() == expected.hash_tree_root(), \
                 f"post-state mismatch for {case_id}"
@@ -843,6 +899,12 @@ class TestSSZStatic:
 
         with open(ssz_file, "rb") as f:
             decompressed = snappy.decompress(f.read())
+
+        meta = load_yaml(case_path / "meta.yaml") or {}
+        if meta.get("valid") is False:
+            with pytest.raises(Exception):
+                type_class.decode_bytes(decompressed)
+            return
 
         obj = type_class.decode_bytes(decompressed)
 
@@ -923,11 +985,13 @@ class TestOperations:
                     execution_meta = load_yaml(execution_file)
                     if execution_meta:
                         execution_valid = execution_meta.get("execution_valid", True)
-                if fork in ("gloas", "heze"):
+                if fork in GLOAS_FORKS:
                     from consensoor.spec import types
                     signed_envelope_file = case_path / "signed_envelope.ssz_snappy"
                     signed_envelope = load_ssz_snappy(
-                        signed_envelope_file, types.SignedExecutionPayloadEnvelope
+                        signed_envelope_file,
+                        _heze().SignedExecutionPayloadEnvelope
+                        if fork in HEZE_FORKS else types.SignedExecutionPayloadEnvelope,
                     )
 
                     class TestEngine:
@@ -946,7 +1010,7 @@ class TestOperations:
                     body = load_ssz_snappy(body_file, body_type)
                     processor(state_copy, body, execution_valid=execution_valid)
             elif op_name == "withdrawals":
-                if fork in ("gloas", "heze"):
+                if fork in GLOAS_FORKS:
                     processor(state_copy)
                 else:
                     payload_type = get_execution_payload_type_for_fork(fork)
@@ -1518,7 +1582,7 @@ def discover_fork_choice_tests(spec_tests_dir: Path, handler_group: str):
     """Yield (case_id, case_path, fork, preset) for gloas/heze fork_choice /
     fast_confirmation vectors (consensoor's Store is Gloas-shaped)."""
     cases = []
-    for fork in ("gloas", "heze"):
+    for fork in GLOAS_FORKS:
         base = spec_tests_dir / fork / handler_group
         if not base.exists():
             continue
@@ -1541,8 +1605,6 @@ def _run_consensoor_fork_choice_case(case_id: str, case_path: Path, preset: str,
     set_config(config)
     fork = case_id.split("/", 1)[0]
     _schedule_forks_through(fork)
-    if fork == "heze":
-        config.slot_duration_ms_heze = config.slot_duration_ms
     case_config = load_yaml(case_path / "config.yaml") if (case_path / "config.yaml").exists() else None
     for key, value in (case_config or {}).items():
         attr = key.lower()
@@ -1554,8 +1616,11 @@ def _run_consensoor_fork_choice_case(case_id: str, case_path: Path, preset: str,
         BeaconState, BeaconBlock, SignedBeaconBlock, Attestation, AttesterSlashing,
         SignedExecutionPayloadEnvelope, PayloadAttestationMessage,
     )
-    if fork == "heze":
-        from consensoor.spec.types.heze import BeaconState, BeaconBlock, SignedBeaconBlock
+    if fork in HEZE_FORKS:
+        BeaconState = _family_type(fork, "BeaconState")
+        BeaconBlock = _family_type(fork, "BeaconBlock")
+        SignedBeaconBlock = _family_type(fork, "SignedBeaconBlock")
+        SignedExecutionPayloadEnvelope = _family_type(fork, "SignedExecutionPayloadEnvelope")
 
     def load(name, typ):
         with open(case_path / f"{name}.ssz_snappy", "rb") as f:
@@ -1857,17 +1922,17 @@ class TestMidChainAnchorReplay:
 
 
 # ---------------------------------------------------------------------------
-# Heze gossip_inclusion_list vectors, driven through the node's FOCIL
+# EIP-7805 gossip_inclusion_list vectors, driven through the node's FOCIL
 # validation (consensoor/focil.py) over a spec fork-choice Store.
 # ---------------------------------------------------------------------------
 
 
 def discover_gossip_inclusion_list_tests(spec_tests_dir: Path):
-    base = spec_tests_dir / "heze" / "networking" / "gossip_inclusion_list" / "pyspec_tests"
+    base = spec_tests_dir / "eip7805" / "networking" / "gossip_inclusion_list" / "pyspec_tests"
     if not base.exists():
         return []
     return [
-        (f"heze/networking/gossip_inclusion_list/{d.name}", d)
+        (f"eip7805/networking/gossip_inclusion_list/{d.name}", d)
         for d in sorted(base.iterdir())
         if (d / "meta.yaml").exists()
     ]
@@ -1914,7 +1979,7 @@ class TestGossipInclusionList:
         case_id, case_path = gossip_il_case
         import snappy
         from consensoor.spec import fork_choice as fc
-        from consensoor.spec.types.heze import (
+        from consensoor.spec.types.eip7805 import (
             BeaconState, BeaconBlock, SignedBeaconBlock, SignedInclusionList,
         )
         from consensoor.spec.inclusion_list import reset_inclusion_list_store

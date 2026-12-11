@@ -11,12 +11,12 @@ from aiohttp import web
 from .utils import get_local_ip, generate_peer_id
 from .spec import build_spec_response
 from .ssz_json import to_json, from_json
-from ..spec.network_config import get_config as get_network_config
+from ..spec.network_config import GLOAS_FORKS, get_config as get_network_config
 from ..version import get_cl_version, get_cl_commit, get_cl_client_version_info, CL_CLIENT_NAME
 
 logger = logging.getLogger(__name__)
 
-FORK_NAMES = ("phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze")
+FORK_NAMES = ("phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu") + GLOAS_FORKS
 VALIDATOR_STATUSES = frozenset({
     "pending_initialized", "pending_queued", "active_ongoing", "active_exiting", "active_slashed",
     "exited_unslashed", "exited_slashed", "withdrawal_possible", "withdrawal_done",
@@ -1157,7 +1157,7 @@ class BeaconAPI:
         """GET /eth/v1/beacon/blinded_blocks/{block_id}"""
         _, signed_block, _, finalized = self._block(request.match_info["block_id"])
         version = self._fork_at_slot(int(signed_block.message.slot))
-        if version in ("gloas", "heze"):
+        if version in GLOAS_FORKS:
             raise ApiError(400, f"Blinded blocks are not available from Gloas (block fork {version})")
         if hasattr(signed_block.message.body, "execution_payload"):
             signed_block = await asyncio.to_thread(self._blind, signed_block, version)
@@ -1168,7 +1168,7 @@ class BeaconAPI:
     async def post_blinded_block_v2(self, request: web.Request) -> web.Response:
         """POST /eth/v2/beacon/blinded_blocks"""
         version = self._consensus_version(request)
-        if version in ("gloas", "heze"):
+        if version in GLOAS_FORKS:
             raise ApiError(400, "Gloas blocks have no blinded form, publish them via POST /eth/v2/beacon/blocks")
         if version not in ("phase0", "altair"):
             raise ApiError(400, "Cannot unblind the block: no builder is connected to this node")
@@ -1262,7 +1262,7 @@ class BeaconAPI:
     async def post_execution_payload_bids(self, request: web.Request) -> web.Response:
         """POST /eth/v1/beacon/execution_payload_bids"""
         version = self._consensus_version(request)
-        if version not in ("gloas", "heze"):
+        if version not in GLOAS_FORKS:
             raise ApiError(400, "Execution payload bids are only available from Gloas")
         signed = await self._decode_body(request, self._signed_bid_type(version))
         try:
@@ -1862,7 +1862,7 @@ class BeaconAPI:
         if "builder_boost_factor" in request.query:
             self._uint(request.query["builder_boost_factor"], "builder_boost_factor")
         version = self._fork_at_slot(slot)
-        if version in ("gloas", "heze"):
+        if version in GLOAS_FORKS:
             raise ApiError(400, "produceBlockV3 is not available from Gloas, use /eth/v4/validator/blocks")
         produced = await self._produce_block(slot, randao_reveal, graffiti)
         block = produced["block"]
@@ -1927,7 +1927,7 @@ class BeaconAPI:
             state = await self._state_at_slot(slot) or state
         epoch_start = epoch * self._spe()
         target_root = head_root if int(head_block.message.slot) <= epoch_start else self._block_root_at_or_before(epoch_start)
-        if version in ("gloas", "heze"):
+        if version in GLOAS_FORKS:
             if int(head_block.message.slot) == slot:
                 index = 0
             else:
@@ -1960,7 +1960,7 @@ class BeaconAPI:
         if aggregate is None:
             raise ApiError(404, "No matching attestations found")
         version = self._fork_at_slot(slot)
-        if version in ("gloas", "heze"):
+        if version in GLOAS_FORKS:
             aggregate = GloasAttestation.decode_bytes(aggregate.encode_bytes())
         return self._versioned_response(request, version, aggregate.encode_bytes(), to_json(aggregate))
 
@@ -1970,7 +1970,7 @@ class BeaconAPI:
         from ..spec.types.phase0 import SignedAggregateAndProof
         from ..spec.types.gloas import SignedAggregateAndProof as GloasSignedAggregateAndProof
 
-        if version in ("gloas", "heze"):
+        if version in GLOAS_FORKS:
             return GloasSignedAggregateAndProof
         if version in ("electra", "fulu"):
             return SignedElectraAggregateAndProof
@@ -2097,7 +2097,7 @@ class BeaconAPI:
         from ..spec.constants import SYNC_COMMITTEE_SIZE, SYNC_COMMITTEE_SUBNET_COUNT
         from ..spec.types.altair import SyncCommitteeContribution
         from ..spec.types.base import Bitvector
-        from ..crypto import aggregate_signatures
+        from ..crypto import bls_aggregate_signatures
 
         slot = self._query_uint(request, "slot", required=True)
         subcommittee_index = self._query_uint(request, "subcommittee_index", required=True)
@@ -2122,14 +2122,15 @@ class BeaconAPI:
             existing = pool._contributions.get(slot, {}).get((subcommittee_index, root))
             if existing is not None and sum(existing.contribution.aggregation_bits) >= len(signatures):
                 return existing.contribution
-            if not signatures:
+            signature = bls_aggregate_signatures(signatures) if signatures else None
+            if signature is None:
                 return None
             return SyncCommitteeContribution(
                 slot=slot,
                 beacon_block_root=root,
                 subcommittee_index=subcommittee_index,
                 aggregation_bits=bits,
-                signature=aggregate_signatures(signatures),
+                signature=signature,
             )
 
         contribution = await self._run_on_node_loop_fn(build)
@@ -2620,10 +2621,13 @@ class BeaconAPI:
         from ..spec.types.base import Container, List
         from ..spec.types.deneb import Blob
         from ..spec.types import KZGProof
-        from ..spec.types.gloas import SignedExecutionPayloadEnvelope as envelope_type
+        from ..spec.types.forks import type_for_fork
         from ..spec.constants import FIELD_ELEMENTS_PER_EXT_BLOB, MAX_BLOB_COMMITMENTS_PER_BLOCK
 
-        self._consensus_version(request)
+        version = self._consensus_version(request)
+        if version not in GLOAS_FORKS:
+            raise ApiError(400, "Execution payload envelopes are only available from Gloas")
+        envelope_type = type_for_fork("SignedExecutionPayloadEnvelope", version)
         blob_data_included = request.headers.get("Eth-Blob-Data-Included", "false").lower() == "true"
         blobs_bundle = None
         try:
@@ -2750,16 +2754,17 @@ class BeaconAPI:
 
     @staticmethod
     def _signed_bid_type(version: str):
-        if version == "heze":
-            from ..spec.types.heze import SignedExecutionPayloadBid
-        else:
-            from ..spec.types.gloas import SignedExecutionPayloadBid
-        return SignedExecutionPayloadBid
+        from ..spec.types.forks import type_for_fork
+
+        return type_for_fork("SignedExecutionPayloadBid", version)
 
     @staticmethod
     def _signed_block_type(version: str):
-        from ..spec.types import phase0, altair, bellatrix, capella, deneb, electra, gloas, heze
+        from ..spec.types import phase0, altair, bellatrix, capella, deneb, electra
+        from ..spec.types.forks import type_for_fork
 
+        if version in GLOAS_FORKS:
+            return type_for_fork("SignedBeaconBlock", version)
         types = {
             "phase0": phase0.SignedPhase0BeaconBlock,
             "altair": altair.SignedAltairBeaconBlock,
@@ -2768,8 +2773,6 @@ class BeaconAPI:
             "deneb": deneb.SignedDenebBeaconBlock,
             "electra": electra.SignedElectraBeaconBlock,
             "fulu": electra.SignedElectraBeaconBlock,
-            "gloas": gloas.SignedBeaconBlock,
-            "heze": heze.SignedBeaconBlock,
         }
         if version not in types:
             raise ValueError(f"unsupported consensus version {version!r}")
@@ -3049,7 +3052,7 @@ class BeaconAPI:
         if not await request.read():
             raise ApiError(400, "Missing BuilderConfig request body")
         version = self._fork_at_slot(slot)
-        if version not in ("gloas", "heze"):
+        if version not in GLOAS_FORKS:
             raise ApiError(400, "produceBlockV4 is only available from Gloas")
         produced = await self._produce_block(slot, randao_reveal, graffiti)
 

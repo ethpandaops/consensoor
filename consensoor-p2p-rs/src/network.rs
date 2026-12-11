@@ -77,7 +77,7 @@ struct Eth2Behaviour {
     columns_by_root: RawRpcBehaviour,
     /// Fulu DataColumnSidecarsByRange v1.
     columns_by_range: RawRpcBehaviour,
-    /// Heze InclusionListsByIndices v1.
+    /// EIP-7805 InclusionListsByIndices v1.
     inclusion_lists_by_indices: RawRpcBehaviour,
 }
 
